@@ -145,31 +145,31 @@ func TestFinishRun_ShutdownOverridesRestartPolicy(t *testing.T) {
 		{
 			name:          "hardened_always_nil_error",
 			restartPolicy: spec.Always,
-			want:          successRC,
+			want:          poweroffNowRC,
 		},
 		{
 			name:          "hardened_always_workload_error",
 			restartPolicy: spec.Always,
 			err:           &launcher.WorkloadError{ReturnCode: 143},
-			want:          successRC,
+			want:          poweroffNowRC,
 		},
 		{
 			name:          "hardened_onfailure_workload_error",
 			restartPolicy: spec.OnFailure,
 			err:           &launcher.WorkloadError{ReturnCode: 143},
-			want:          successRC,
+			want:          poweroffNowRC,
 		},
 		{
 			name:          "hardened_never_retryable_error",
 			restartPolicy: spec.Never,
 			err:           &launcher.RetryableError{Err: errors.New("start failed")},
-			want:          successRC,
+			want:          poweroffNowRC,
 		},
 		{
 			name:          "hardened_always_tpm_open_error",
 			restartPolicy: spec.Always,
 			err:           &launcher.TPMOpenError{Err: errors.New("tpm busy")},
-			want:          successRC,
+			want:          poweroffNowRC,
 		},
 	}
 
