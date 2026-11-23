@@ -28,7 +28,7 @@ func encodeEvent32(evType, evCode uint16, evValue int32) []byte {
 	return buf
 }
 
-func TestWaitForShutdown_64BitKeyPowerCodes(t *testing.T) {
+func TestWaitForPowerButton_64BitKeyPowerCodes(t *testing.T) {
 	testCases := []struct {
 		name    string
 		keyCode uint16
@@ -57,14 +57,9 @@ func TestWaitForShutdown_64BitKeyPowerCodes(t *testing.T) {
 			defer pr.Close()
 			defer pw.Close()
 
-			listener := &powerButtonListener{
-				file:   pr,
-				logger: logging.SimpleLogger(),
-			}
-
 			errCh := make(chan error, 1)
 			go func() {
-				errCh <- listener.waitForShutdown()
+				errCh <- waitForPowerButton(t.Context(), pr)
 			}()
 
 			if _, err := pw.Write(encodeEvent64(evKey, tc.keyCode, tc.value)); err != nil {
@@ -74,28 +69,23 @@ func TestWaitForShutdown_64BitKeyPowerCodes(t *testing.T) {
 			select {
 			case err := <-errCh:
 				if err != nil {
-					t.Errorf("waitForShutdown() returned unexpected error: %v", err)
+					t.Errorf("waitForPowerButton() returned unexpected error: %v", err)
 				}
 			case <-time.After(2 * time.Second):
-				t.Fatal("timed out waiting for waitForShutdown() to return")
+				t.Fatal("timed out waiting for waitForPowerButton() to return")
 			}
 		})
 	}
 }
 
-func TestWaitForShutdown_32BitKeyPowerPress(t *testing.T) {
+func TestWaitForPowerButton_32BitKeyPowerPress(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 
-	listener := &powerButtonListener{
-		file:   pr,
-		logger: logging.SimpleLogger(),
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- listener.waitForShutdown()
+		errCh <- waitForPowerButton(t.Context(), pr)
 	}()
 
 	if _, err := pw.Write(encodeEvent32(evKey, keyPower, 1)); err != nil {
@@ -105,26 +95,21 @@ func TestWaitForShutdown_32BitKeyPowerPress(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Errorf("waitForShutdown() returned unexpected error: %v", err)
+			t.Errorf("waitForPowerButton() returned unexpected error: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for waitForShutdown() to return")
+		t.Fatal("timed out waiting for waitForPowerButton() to return")
 	}
 }
 
-func TestWaitForShutdown_IgnoresKeyRelease(t *testing.T) {
+func TestWaitForPowerButton_IgnoresKeyRelease(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 
-	listener := &powerButtonListener{
-		file:   pr,
-		logger: logging.SimpleLogger(),
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- listener.waitForShutdown()
+		errCh <- waitForPowerButton(t.Context(), pr)
 	}()
 
 	// Value 0 indicates key release. Must be ignored until a key press is written.
@@ -140,26 +125,21 @@ func TestWaitForShutdown_IgnoresKeyRelease(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Errorf("waitForShutdown() returned unexpected error: %v", err)
+			t.Errorf("waitForPowerButton() returned unexpected error: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for waitForShutdown() to unblock on key press")
+		t.Fatal("timed out waiting for waitForPowerButton() to unblock on key press")
 	}
 }
 
-func TestWaitForShutdown_IgnoresIrrelevantEvents(t *testing.T) {
+func TestWaitForPowerButton_IgnoresIrrelevantEvents(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 
-	listener := &powerButtonListener{
-		file:   pr,
-		logger: logging.SimpleLogger(),
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- listener.waitForShutdown()
+		errCh <- waitForPowerButton(t.Context(), pr)
 	}()
 
 	// Non-power key (Enter = 28)
@@ -183,28 +163,74 @@ func TestWaitForShutdown_IgnoresIrrelevantEvents(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Errorf("waitForShutdown() returned unexpected error: %v", err)
+			t.Errorf("waitForPowerButton() returned unexpected error: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for waitForShutdown() to unblock")
+		t.Fatal("timed out waiting for waitForPowerButton() to unblock")
 	}
 }
 
-func TestWaitForShutdown_NilFileReturnsError(t *testing.T) {
-	listener := &powerButtonListener{
-		file:   nil,
-		logger: logging.SimpleLogger(),
+type closeTrackingReader struct {
+	io.ReadCloser
+	closed chan struct{}
+}
+
+// Closing a closed channel panics and fails the test on double close.
+func (r *closeTrackingReader) Close() error {
+	close(r.closed)
+	return r.ReadCloser.Close()
+}
+
+func TestWatchPowerButton_ClosesShutdownOnPowerEvent(t *testing.T) {
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		pr.Close()
+		pw.Close()
+	})
+	dev := &closeTrackingReader{ReadCloser: pr, closed: make(chan struct{})}
+
+	shutdown, stop := watchPowerButton(dev, logging.SimpleLogger())
+	defer stop()
+
+	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
+		t.Fatalf("failed to write power event: %v", err)
 	}
 
-	err := listener.waitForShutdown()
-	if err == nil {
-		t.Fatal("waitForShutdown() succeeded, expected error on nil file")
+	select {
+	case <-shutdown:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for shutdown channel to close")
 	}
-	if !strings.Contains(err.Error(), "power button device is not open") {
-		t.Errorf("waitForShutdown() error = %q, want error containing 'power button device is not open'", err)
+	select {
+	case <-dev.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for power button device to close")
 	}
 }
 
+func TestWatchPowerButton_StopClosesDeviceWithoutClosingShutdown(t *testing.T) {
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		pr.Close()
+		pw.Close()
+	})
+	dev := &closeTrackingReader{ReadCloser: pr, closed: make(chan struct{})}
+
+	shutdown, stop := watchPowerButton(dev, logging.SimpleLogger())
+	stop()
+	stop()
+
+	select {
+	case <-dev.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for power button device to close after stop()")
+	}
+	select {
+	case <-shutdown:
+		t.Error("shutdown channel closed after stop(), want open")
+	default:
+	}
+}
 
 func TestParseProcDevices_Found(t *testing.T) {
 	content := `I: Bus=0019 Vendor=0000 Product=0001 Version=0000
