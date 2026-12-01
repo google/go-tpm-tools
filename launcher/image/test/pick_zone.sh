@@ -35,7 +35,7 @@ for region in "${regions[@]}"; do
   score=''
   uptime=''
   zone=''
-  read -r score uptime zone < <(gcloud beta compute advice capacity \
+  IFS=, read -r score uptime zone < <(gcloud beta compute advice capacity \
     --region="$region" \
     --zones="${region_zones[$region]}" \
     --provisioning-model=SPOT \
@@ -43,7 +43,7 @@ for region in "${regions[@]}"; do
     --target-distribution-shape=ANY_SINGLE_ZONE \
     --size=1 \
     --flatten=recommendations \
-    --format='value(recommendations.scores.obtainability,recommendations.scores.estimatedUptime,recommendations.shards[0].zone.basename())') || true
+    --format='value[separator=","](recommendations.scores.obtainability,recommendations.scores.estimatedUptime,recommendations.shards[0].zone.basename())') || true
   uptime_s=${uptime%s}
   echo "${region}: zone=${zone:-none} obtainability=${score:-none} uptime=${uptime:-none}" >&2
   if [ -n "$zone" ] && awk -v s="$score" -v bs="$best_score" -v u="${uptime_s:-0}" -v bu="$best_uptime" \
