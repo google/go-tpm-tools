@@ -114,6 +114,7 @@ type teeOptions struct {
 var (
 	errUnknownKey           = errors.New("key should be either AK or gceAK")
 	errUnsupportedKeyAlgo   = errors.New("unsupported key algorithm")
+	errEmptyNonce           = errors.New("nonce cannot be empty")
 	errUnknownTEETechnology = errors.New("tee-technology should be either empty or should have values sev-snp or tdx")
 	errTEENonceWithoutTech  = errors.New("use of --tee-nonce requires specifying TEE hardware type with --tee-technology")
 )
@@ -167,6 +168,9 @@ func (f attestFlags) parse() (attestOptions, error) {
 	format := outputFormat(f.format)
 	if format != outputFormatBinaryPB && format != outputFormatTextproto {
 		return attestOptions{}, fmt.Errorf("%w: %q", errUnknownFormat, f.format)
+	}
+	if len(f.nonce) == 0 {
+		return attestOptions{}, errEmptyNonce
 	}
 	if f.teeTechnology == "" && len(f.teeNonce) != 0 {
 		return attestOptions{}, errTEENonceWithoutTech

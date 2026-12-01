@@ -418,154 +418,102 @@ func parseAttestFlags(args []string) (attestOptions, error) {
 	return flags.parse()
 }
 
-func TestAttestFlagDefaults(t *testing.T) {
-	got, err := parseAttestFlags(nil)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(nil) = %v, want nil", err)
+func TestParseAttestFlags(t *testing.T) {
+	defaultNonce := []byte{0x12, 0x34}
+	tests := []struct {
+		name string
+		args []string
+		want attestOptions
+	}{
+		{
+			name: "defaults",
+			args: []string{"--nonce", "1234"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "gceAK",
+			args: []string{"--nonce", "1234", "--key", "gceAK"},
+			want: attestOptions{key: attestKeyGCE, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "ecc_algo",
+			args: []string{"--nonce", "1234", "--algo", "ecc"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgECC, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "hex_nonce",
+			args: []string{"--nonce", "deadbeef"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: []byte{0xde, 0xad, 0xbe, 0xef}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "sev_snp",
+			args: []string{"--nonce", "1234", "--tee-technology", "sev-snp"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechSEVSNP}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "tdx",
+			args: []string{"--nonce", "1234", "--tee-technology", "tdx"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechTDX}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "tdx_with_tee_nonce",
+			args: []string{"--nonce", "1234", "--tee-technology", "tdx", "--tee-nonce", "abcd"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechTDX, nonce: []byte{0xab, 0xcd}}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "textproto_format",
+			args: []string{"--nonce", "1234", "--format", "textproto"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatTextproto},
+		},
+		{
+			name: "output_path",
+			args: []string{"--nonce", "1234", "--output", "out.textproto"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB, outputPath: "out.textproto"},
+		},
 	}
-	want := attestOptions{
-		key:     attestKeyAK,
-		keyAlgo: tpm2.AlgRSA,
-		format:  outputFormatBinaryPB,
-	}
-	if diff := cmp.Diff(want, got, cmp.AllowUnexported(attestOptions{}, teeOptions{})); diff != "" {
-		t.Errorf("parseAttestFlags(nil) returned unexpected diff (-want +got):\n%s", diff)
-	}
-}
-
-func TestAttestFlagKeyGCE(t *testing.T) {
-	args := []string{"--key", "gceAK"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	if got.key != attestKeyGCE {
-		t.Errorf("parseAttestFlags(%q).key = %v, want %v", args, got.key, attestKeyGCE)
-	}
-}
-
-func TestAttestFlagAlgoECC(t *testing.T) {
-	args := []string{"--algo", "ecc"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	if got.keyAlgo != tpm2.AlgECC {
-		t.Errorf("parseAttestFlags(%q).keyAlgo = %v, want %v", args, got.keyAlgo, tpm2.AlgECC)
-	}
-}
-
-func TestAttestFlagNonce(t *testing.T) {
-	args := []string{"--nonce", "deadbeef"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	want := []byte{0xde, 0xad, 0xbe, 0xef}
-	if diff := cmp.Diff(want, got.nonce); diff != "" {
-		t.Errorf("parseAttestFlags(%q).nonce returned unexpected diff (-want +got):\n%s", args, diff)
-	}
-}
-
-func TestAttestFlagTEETechnologySEVSNP(t *testing.T) {
-	args := []string{"--tee-technology", "sev-snp"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	want := &teeOptions{technology: teeTechSEVSNP}
-	if diff := cmp.Diff(want, got.tee, cmp.AllowUnexported(teeOptions{})); diff != "" {
-		t.Errorf("parseAttestFlags(%q).tee returned unexpected diff (-want +got):\n%s", args, diff)
-	}
-}
-
-func TestAttestFlagTEETechnologyTDX(t *testing.T) {
-	args := []string{"--tee-technology", "tdx"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	want := &teeOptions{technology: teeTechTDX}
-	if diff := cmp.Diff(want, got.tee, cmp.AllowUnexported(teeOptions{})); diff != "" {
-		t.Errorf("parseAttestFlags(%q).tee returned unexpected diff (-want +got):\n%s", args, diff)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseAttestFlags(tc.args)
+			if err != nil {
+				t.Fatalf("parseAttestFlags(%q) = %v, want nil", tc.args, err)
+			}
+			if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(attestOptions{}, teeOptions{})); diff != "" {
+				t.Errorf("parseAttestFlags(%q) returned unexpected diff (-want +got):\n%s", tc.args, diff)
+			}
+		})
 	}
 }
 
-func TestAttestFlagTEENonce(t *testing.T) {
-	args := []string{"--tee-technology", "tdx", "--tee-nonce", "abcd"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
+func TestRunAttestKeyAlgo(t *testing.T) {
+	tests := []struct {
+		name string
+		algo tpm2.Algorithm
+	}{
+		{name: "RSA", algo: tpm2.AlgRSA},
+		{name: "ECC", algo: tpm2.AlgECC},
 	}
-	want := &teeOptions{technology: teeTechTDX, nonce: []byte{0xab, 0xcd}}
-	if diff := cmp.Diff(want, got.tee, cmp.AllowUnexported(teeOptions{})); diff != "" {
-		t.Errorf("parseAttestFlags(%q).tee returned unexpected diff (-want +got):\n%s", args, diff)
-	}
-}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rwc := test.GetTPM(t)
+			defer client.CheckedClose(t, rwc)
 
-func TestAttestFlagFormatTextproto(t *testing.T) {
-	args := []string{"--format", "textproto"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	if got.format != outputFormatTextproto {
-		t.Errorf("parseAttestFlags(%q).format = %v, want %v", args, got.format, outputFormatTextproto)
-	}
-}
-
-func TestAttestFlagOutput(t *testing.T) {
-	args := []string{"--output", "out.textproto"}
-	got, err := parseAttestFlags(args)
-	if err != nil {
-		t.Fatalf("parseAttestFlags(%q) = %v, want nil", args, err)
-	}
-	if got.outputPath != "out.textproto" {
-		t.Errorf("parseAttestFlags(%q).outputPath = %q, want %q", args, got.outputPath, "out.textproto")
-	}
-}
-
-func TestRunAttestUsesRSAKey(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	opts := attestOptions{
-		key:     attestKeyAK,
-		keyAlgo: tpm2.AlgRSA,
-		nonce:   []byte{0x12, 0x34},
-	}
-	attestation, err := runAttest(t.Context(), rwc, opts)
-	if err != nil {
-		t.Fatalf("runAttest(%+v) = %v, want nil", opts, err)
-	}
-	akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
-	if err != nil {
-		t.Fatalf("tpm2.DecodePublic() = %v, want nil", err)
-	}
-	if akPub.Type != tpm2.AlgRSA {
-		t.Errorf("runAttest(%+v) AK type = %v, want %v", opts, akPub.Type, tpm2.AlgRSA)
-	}
-}
-
-func TestRunAttestUsesECCKey(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	opts := attestOptions{
-		key:     attestKeyAK,
-		keyAlgo: tpm2.AlgECC,
-		nonce:   []byte{0x12, 0x34},
-	}
-	attestation, err := runAttest(t.Context(), rwc, opts)
-	if err != nil {
-		t.Fatalf("runAttest(%+v) = %v, want nil", opts, err)
-	}
-	akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
-	if err != nil {
-		t.Fatalf("tpm2.DecodePublic() = %v, want nil", err)
-	}
-	if akPub.Type != tpm2.AlgECC {
-		t.Errorf("runAttest(%+v) AK type = %v, want %v", opts, akPub.Type, tpm2.AlgECC)
+			opts := attestOptions{
+				key:     attestKeyAK,
+				keyAlgo: tc.algo,
+				nonce:   []byte{0x12, 0x34},
+			}
+			attestation, err := runAttest(t.Context(), rwc, opts)
+			if err != nil {
+				t.Fatalf("runAttest(%+v) = %v, want nil", opts, err)
+			}
+			akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
+			if err != nil {
+				t.Fatalf("tpm2.DecodePublic() = %v, want nil", err)
+			}
+			if akPub.Type != tc.algo {
+				t.Errorf("runAttest(%+v) AK type = %v, want %v", opts, akPub.Type, tc.algo)
+			}
+		})
 	}
 }
 
@@ -609,38 +557,64 @@ func TestAttestWritesToStdoutByDefault(t *testing.T) {
 	}
 }
 
-func TestAttestRejectsTEENonceWithoutTEETechnology(t *testing.T) {
-	args := []string{"--nonce", "1234", "--tee-nonce", "abcd"}
-	if _, err := parseAttestFlags(args); !errors.Is(err, errTEENonceWithoutTech) {
-		t.Errorf("parseAttestFlags(%q) = %v, want %v", args, err, errTEENonceWithoutTech)
+func TestParseAttestFlagsValidationErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{
+			name:    "empty_nonce",
+			args:    nil,
+			wantErr: errEmptyNonce,
+		},
+		{
+			name:    "tee_nonce_without_technology",
+			args:    []string{"--nonce", "1234", "--tee-nonce", "abcd"},
+			wantErr: errTEENonceWithoutTech,
+		},
+		{
+			name:    "unknown_tee_technology",
+			args:    []string{"--nonce", "1234", "--tee-technology", "sev"},
+			wantErr: errUnknownTEETechnology,
+		},
+		{
+			name:    "unknown_key",
+			args:    []string{"--nonce", "1234", "--key", "EK"},
+			wantErr: errUnknownKey,
+		},
+		{
+			name:    "unknown_format",
+			args:    []string{"--nonce", "1234", "--format", "json"},
+			wantErr: errUnknownFormat,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseAttestFlags(tc.args); !errors.Is(err, tc.wantErr) {
+				t.Errorf("parseAttestFlags(%q) = %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
 	}
 }
 
-func TestAttestRejectsUnknownTEETechnology(t *testing.T) {
-	args := []string{"--nonce", "1234", "--tee-technology", "sev"}
-	if _, err := parseAttestFlags(args); !errors.Is(err, errUnknownTEETechnology) {
-		t.Errorf("parseAttestFlags(%q) = %v, want %v", args, err, errUnknownTEETechnology)
+func TestParseAttestFlagsFlagErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown_algo", args: []string{"--algo", "sha256"}},
+		{name: "odd_length_nonce", args: []string{"--nonce", "123"}},
+		{name: "non_hex_nonce", args: []string{"--nonce", "zz"}},
+		{name: "odd_length_tee_nonce", args: []string{"--tee-technology", "tdx", "--tee-nonce", "123"}},
+		{name: "non_hex_tee_nonce", args: []string{"--tee-technology", "tdx", "--tee-nonce", "zz"}},
 	}
-}
-
-func TestAttestRejectsUnknownKey(t *testing.T) {
-	args := []string{"--key", "EK"}
-	if _, err := parseAttestFlags(args); !errors.Is(err, errUnknownKey) {
-		t.Errorf("parseAttestFlags(%q) = %v, want %v", args, err, errUnknownKey)
-	}
-}
-
-func TestAttestRejectsUnknownFormat(t *testing.T) {
-	args := []string{"--format", "json"}
-	if _, err := parseAttestFlags(args); !errors.Is(err, errUnknownFormat) {
-		t.Errorf("parseAttestFlags(%q) = %v, want %v", args, err, errUnknownFormat)
-	}
-}
-
-func TestAttestRejectsUnknownAlgo(t *testing.T) {
-	args := []string{"--algo", "sha256"}
-	if _, err := parseAttestFlags(args); err == nil {
-		t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", args)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseAttestFlags(tc.args); err == nil {
+				t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", tc.args)
+			}
+		})
 	}
 }
 
@@ -664,33 +638,5 @@ func TestRunAttestRejectsEmptyTEETechnology(t *testing.T) {
 	}
 	if _, err := runAttest(t.Context(), nil, opts); !errors.Is(err, errUnknownTEETechnology) {
 		t.Errorf("runAttest(%+v) = %v, want %v", opts, err, errUnknownTEETechnology)
-	}
-}
-
-func TestAttestRejectsOddLengthNonce(t *testing.T) {
-	args := []string{"--nonce", "123"}
-	if _, err := parseAttestFlags(args); err == nil {
-		t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", args)
-	}
-}
-
-func TestAttestRejectsNonHexNonce(t *testing.T) {
-	args := []string{"--nonce", "zz"}
-	if _, err := parseAttestFlags(args); err == nil {
-		t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", args)
-	}
-}
-
-func TestAttestRejectsOddLengthTEENonce(t *testing.T) {
-	args := []string{"--tee-technology", "tdx", "--tee-nonce", "123"}
-	if _, err := parseAttestFlags(args); err == nil {
-		t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", args)
-	}
-}
-
-func TestAttestRejectsNonHexTEENonce(t *testing.T) {
-	args := []string{"--tee-technology", "tdx", "--tee-nonce", "zz"}
-	if _, err := parseAttestFlags(args); err == nil {
-		t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", args)
 	}
 }

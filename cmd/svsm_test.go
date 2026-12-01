@@ -392,14 +392,14 @@ func TestAttestSVSMFlags(t *testing.T) {
 }
 
 func TestAttestSVSMRejectsUnknownTEETechnology(t *testing.T) {
-	args := []string{"attest", "svsm", "--tee-technology", "bad"}
+	args := []string{"attest", "svsm", "--nonce", "1234", "--tee-technology", "bad"}
 	if err := execute(args, nil); !errors.Is(err, errUnknownTEETechnology) {
 		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownTEETechnology)
 	}
 }
 
 func TestAttestSVSMRejectsMissingTEETechnology(t *testing.T) {
-	args := []string{"attest", "svsm"}
+	args := []string{"attest", "svsm", "--nonce", "1234"}
 	want := "attest svsm is only supported with --tee-technology=sev-snp"
 	if err := execute(args, nil); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("execute(%q) = %v, want error containing %q", args, err, want)
