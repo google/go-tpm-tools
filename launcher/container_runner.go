@@ -661,12 +661,7 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return &RetryableError{err}
 	}
-	defer task.Delete(ctx)
-	defer func() {
-		if task.IO() != nil {
-			task.IO().Wait()
-		}
-	}()
+	defer r.deleteTask(ctx, task)
 
 	r.enableGracefulShutdown(ctx, task)
 
@@ -715,6 +710,10 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Drain stdout/stderr pipes to EOF before deferred task.Delete cancels IO.
+	if task.IO() != nil {
+		task.IO().Wait()
+	}
 
 	if code != 0 {
 		r.logger.Error("workload task ended and returned non-zero",
@@ -726,6 +725,16 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 		"workload_execution_sec", workloadDuration.Seconds(),
 	)
 	return nil
+}
+
+const taskDeleteTimeout = 10 * time.Second
+
+func (r *ContainerRunner) deleteTask(ctx context.Context, task containerd.Task) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskDeleteTimeout)
+	defer cancel()
+	if _, err := task.Delete(cleanupCtx, containerd.WithProcessKill); err != nil {
+		r.logger.Error("failed to delete workload task", "err", err.Error())
+	}
 }
 
 type taskSignaler interface {
