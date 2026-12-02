@@ -26,15 +26,17 @@ const (
 	successRC = 0 // workload successful (no reboot)
 	failRC    = 1 // workload or launcher internal failed (no reboot)
 	// panic() returns 2
-	rebootRC = 3 // reboot
-	holdRC   = 4 // hold
+	rebootRC      = 3 // reboot
+	holdRC        = 4 // hold
+	poweroffNowRC = 5 // immediate poweroff after host shutdown
 )
 
 var rcMessage = map[int]string{
-	successRC: "workload finished successfully, shutting down the VM",
-	failRC:    "workload or launcher error, shutting down the VM",
-	rebootRC:  "rebooting VM",
-	holdRC:    "VM remains running",
+	successRC:     "workload finished successfully, shutting down the VM",
+	failRC:        "workload or launcher error, shutting down the VM",
+	rebootRC:      "rebooting VM",
+	holdRC:        "VM remains running",
+	poweroffNowRC: "host shutdown requested, powering off the VM immediately",
 }
 
 // BuildCommit shows the commit when building the binary, set by -ldflags when building
@@ -161,7 +163,8 @@ func main() {
 			logger.Info(exitMessage, "exit_code", exitCode)
 		}
 	}()
-	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
+	result, err := launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest)
+	if err != nil {
 		logger.Error(err.Error())
 		var tpmOpenErr *launcher.TPMOpenError
 		if errors.As(err, &tpmOpenErr) {
@@ -170,7 +173,7 @@ func main() {
 		}
 		var tpmInitErr *launcher.TPMInitError
 		if errors.As(err, &tpmInitErr) {
-			exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+			exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, result, err)
 			return
 		}
 	}
@@ -181,12 +184,10 @@ func main() {
 		"workload_execution_sec", workloadDuration.Seconds(),
 	)
 
-	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, result, err)
 }
 
-func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) int {
-	exitCode := 0
-
+func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, result launcher.RunResult, err error) int {
 	// if in a debug image, will always hold
 	if !isHardened {
 		return holdRC
@@ -194,26 +195,25 @@ func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) i
 
 	if err != nil {
 		switch err.(type) {
-		default:
-			// non-retryable error
-			exitCode = failRC
 		case *launcher.RetryableError, *launcher.WorkloadError:
 			if restartPolicy == spec.Always || restartPolicy == spec.OnFailure {
-				exitCode = rebootRC
-			} else {
-				exitCode = failRC
+				return rebootRC
 			}
 		}
-	} else {
-		// if no error
-		if restartPolicy == spec.Always {
-			exitCode = rebootRC
-		} else {
-			exitCode = successRC
-		}
+		return failRC
 	}
 
-	return exitCode
+	switch result {
+	case launcher.HostShutdown:
+		return poweroffNowRC
+	case launcher.WorkloadExited:
+		if restartPolicy == spec.Always {
+			return rebootRC
+		}
+		return successRC
+	default:
+		return failRC
+	}
 }
 
 func getUptime() (string, error) {
