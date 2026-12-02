@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	sgtest "github.com/google/go-sev-guest/testing"
 	sgtestclient "github.com/google/go-sev-guest/testing/client"
 	tgtest "github.com/google/go-tdx-guest/testing"
@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-tpm-tools/verifier/util"
 	"github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpmutil"
+	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -94,44 +95,8 @@ func TestNonce(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	if _, err := runAttest(context.Background(), rwc, attestOptions{key: "AK"}); err == nil {
+	if _, err := runAttest(t.Context(), rwc, attestOptions{key: attestKeyAK}); err == nil {
 		t.Error("expected not-nil error")
-	}
-}
-
-func TestAttestPass(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	tests := []struct {
-		name  string
-		key   string
-		algo  tpm2.Algorithm
-		nonce string
-	}{
-		{"defaultKey", "", tpm2.AlgRSA, "1234"},
-		{"AKWithRSA", "AK", tpm2.AlgRSA, "2222"},
-		{"AKWithECC", "AK", tpm2.AlgECC, "2222"},
-	}
-	for _, op := range tests {
-		t.Run(op.name, func(t *testing.T) {
-			nonceBytes, err := hex.DecodeString(op.nonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := attestOptions{
-				key:     op.key,
-				keyAlgo: op.algo,
-				nonce:   nonceBytes,
-			}
-			attestation, err := runAttest(context.Background(), rwc, opts)
-			if err != nil {
-				t.Error(err)
-			}
-			if attestation == nil {
-				t.Error("expected non-nil attestation")
-			}
-		})
 	}
 }
 
@@ -148,10 +113,10 @@ func TestFormatFlagPass(t *testing.T) {
 		nonce          string
 		report         string
 		verifiedReport string
-		format         string
+		format         outputFormat
 	}{
-		{"Format:binary", "abcd", inputFile, outputFile, "binarypb"},
-		{"Format:textproto", "abcd", inputFile, outputFile, "textproto"},
+		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB},
+		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto},
 	}
 	for _, op := range tests {
 		t.Run(op.name, func(t *testing.T) {
@@ -160,7 +125,7 @@ func TestFormatFlagPass(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:   "AK",
+				key:   attestKeyAK,
 				nonce: nonceBytes,
 			}
 			attestation, err := runAttest(context.Background(), rwc, opts)
@@ -174,7 +139,7 @@ func TestFormatFlagPass(t *testing.T) {
 			if err := os.WriteFile(op.report, out, 0644); err != nil {
 				t.Fatal(err)
 			}
-			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", op.format}
+			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", string(op.format)}
 			if err := execute(debugArgs, nil); err != nil {
 				t.Error(err)
 			}
@@ -195,12 +160,12 @@ func TestFormatFlagFail(t *testing.T) {
 		nonce          string
 		report         string
 		verifiedReport string
-		formatAttest   string
+		formatAttest   outputFormat
 		formatDebug    string
 	}{
-		{"Format:binary", "abcd", inputFile, outputFile, "binarypb", "textproto"},
-		{"Format:textproto", "abcd", inputFile, outputFile, "textproto", "binarypb"},
-		{"Format:textproto", "abcd", inputFile, outputFile, "textproto", "xyz"},
+		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB, "textproto"},
+		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "binarypb"},
+		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "xyz"},
 	}
 	for _, op := range tests {
 		t.Run(op.name, func(t *testing.T) {
@@ -210,7 +175,7 @@ func TestFormatFlagFail(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:   "AK",
+				key:   attestKeyAK,
 				nonce: nonceBytes,
 			}
 			attestation, err := runAttest(context.Background(), rwc, opts)
@@ -309,7 +274,7 @@ func TestAttestWithGCEAK(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:     "gceAK",
+				key:     attestKeyGCE,
 				keyAlgo: op.algo,
 				nonce:   nonceBytes,
 			}
@@ -333,35 +298,9 @@ func TestAttestWithGCEAK(t *testing.T) {
 	}
 }
 
-func TestTeeTechnologyFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	opts := attestOptions{
-		key:           "AK",
-		nonce:         []byte{0x12, 0x34},
-		teeNonce:      []byte{0x12, 0x34, 0x56, 0x78},
-		teeTechnology: "sev",
-	}
-	if _, err := runAttest(context.Background(), rwc, opts); err == nil {
-		t.Error("expected not-nil error")
-	}
-}
-
 func TestSevAttestTeeNonceFail(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-
-	// non-nil TEENonce when TEEDevice is nil
-	opts := attestOptions{
-		key:           "AK",
-		nonce:         []byte{0x12, 0x34},
-		teeNonce:      []byte{0x12, 0x34, 0x56, 0x78},
-		teeTechnology: "",
-	}
-	if _, err := runAttest(context.Background(), rwc, opts); err == nil {
-		t.Error("expected not-nil error")
-	}
 
 	// TEENonce with length less than 64 bytes.
 	sevTestQp, _, _, _ := sgtestclient.GetSevQuoteProvider([]sgtest.TestCase{
@@ -389,17 +328,6 @@ func TestSevAttestTeeNonceFail(t *testing.T) {
 func TestTdxAttestTeeNonceFail(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-
-	// non-nil TEENonce when TEEDevice is nil
-	opts := attestOptions{
-		key:           "AK",
-		nonce:         []byte{0x12, 0x34},
-		teeNonce:      []byte{0x12, 0x34, 0x56, 0x78},
-		teeTechnology: "",
-	}
-	if _, err := runAttest(context.Background(), rwc, opts); err == nil {
-		t.Error("expected not-nil error")
-	}
 
 	// TEENonce with length less than 64 bytes.
 	mockTdxQuoteProvider := tgtestclient.GetMockTdxQuoteProvider([]tgtest.TestCase{
@@ -435,11 +363,11 @@ func TestHardwareAttestationPass(t *testing.T) {
 	tests := []struct {
 		name    string
 		nonce   string
-		teetech string
+		teetech teeTech
 		wanterr string
 	}{
-		{"TdxPass", "1234", "tdx", "failed to create tdx quote provider"},
-		{"SevSnpPass", "1234", "sev-snp", "failed to create sev-snp quote provider"},
+		{"TdxPass", "1234", teeTechTDX, "failed to create tdx quote provider"},
+		{"SevSnpPass", "1234", teeTechSEVSNP, "failed to create sev-snp quote provider"},
 	}
 	for _, op := range tests {
 		t.Run(op.name, func(t *testing.T) {
@@ -448,10 +376,12 @@ func TestHardwareAttestationPass(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:           "AK",
-				nonce:         nonceBytes,
-				teeNonce:      teenonce,
-				teeTechnology: op.teetech,
+				key:   attestKeyAK,
+				nonce: nonceBytes,
+				tee: &teeOptions{
+					technology: op.teetech,
+					nonce:      teenonce,
+				},
 			}
 			_, err = runAttest(context.Background(), rwc, opts)
 			if err == nil {
@@ -478,55 +408,119 @@ func TestAttestDefaultsProduceVerifiableBinaryAttestation(t *testing.T) {
 	}
 }
 
-func TestAttestDefaultsToRSAKey(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-	output := filepath.Join(t.TempDir(), "attestation.binarypb")
+func parseAttestFlags(args []string) (attestOptions, error) {
+	var flags attestFlags
+	cmd := &cobra.Command{}
+	addAttestFlags(cmd, &flags)
+	if err := cmd.ParseFlags(args); err != nil {
+		return attestOptions{}, err
+	}
+	return flags.parse()
+}
 
-	args := []string{"attest", "--nonce", "1234", "--output", output}
-	if err := execute(args, rwc); err != nil {
-		t.Fatalf("execute(%q) = %v, want nil", args, err)
+func TestParseAttestFlags(t *testing.T) {
+	defaultNonce := []byte{0x12, 0x34}
+	tests := []struct {
+		name string
+		args []string
+		want attestOptions
+	}{
+		{
+			name: "defaults",
+			args: []string{"--nonce", "1234"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "gceAK",
+			args: []string{"--nonce", "1234", "--key", "gceAK"},
+			want: attestOptions{key: attestKeyGCE, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "ecc_algo",
+			args: []string{"--nonce", "1234", "--algo", "ecc"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgECC, nonce: defaultNonce, format: outputFormatBinaryPB},
+		},
+		{
+			name: "hex_nonce",
+			args: []string{"--nonce", "deadbeef"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: []byte{0xde, 0xad, 0xbe, 0xef}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "sev_snp",
+			args: []string{"--nonce", "1234", "--tee-technology", "sev-snp"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechSEVSNP}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "tdx",
+			args: []string{"--nonce", "1234", "--tee-technology", "tdx"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechTDX}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "tdx_with_tee_nonce",
+			args: []string{"--nonce", "1234", "--tee-technology", "tdx", "--tee-nonce", "abcd"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, tee: &teeOptions{technology: teeTechTDX, nonce: []byte{0xab, 0xcd}}, format: outputFormatBinaryPB},
+		},
+		{
+			name: "textproto_format",
+			args: []string{"--nonce", "1234", "--format", "textproto"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatTextproto},
+		},
+		{
+			name: "output_path",
+			args: []string{"--nonce", "1234", "--output", "out.textproto"},
+			want: attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgRSA, nonce: defaultNonce, format: outputFormatBinaryPB, outputPath: "out.textproto"},
+		},
 	}
-	out, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attestation := &attestpb.Attestation{}
-	if err := proto.Unmarshal(out, attestation); err != nil {
-		t.Fatal(err)
-	}
-	akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if akPub.Type != tpm2.AlgRSA {
-		t.Errorf("execute(%q) wrote an AK of type %v, want %v", args, akPub.Type, tpm2.AlgRSA)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseAttestFlags(tc.args)
+			if err != nil {
+				t.Fatalf("parseAttestFlags(%q) = %v, want nil", tc.args, err)
+			}
+			if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(attestOptions{}, teeOptions{})); diff != "" {
+				t.Errorf("parseAttestFlags(%q) returned unexpected diff (-want +got):\n%s", tc.args, diff)
+			}
+		})
 	}
 }
 
-func TestAttestUsesECCKeyForECCAlgo(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-	output := filepath.Join(t.TempDir(), "attestation.binarypb")
+func TestRunAttestKeyAlgo(t *testing.T) {
+	tests := []struct {
+		name string
+		algo tpm2.Algorithm
+	}{
+		{name: "RSA", algo: tpm2.AlgRSA},
+		{name: "ECC", algo: tpm2.AlgECC},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rwc := test.GetTPM(t)
+			defer client.CheckedClose(t, rwc)
 
-	args := []string{"attest", "--nonce", "1234", "--algo", "ecc", "--output", output}
-	if err := execute(args, rwc); err != nil {
-		t.Fatalf("execute(%q) = %v, want nil", args, err)
+			opts := attestOptions{
+				key:     attestKeyAK,
+				keyAlgo: tc.algo,
+				nonce:   []byte{0x12, 0x34},
+			}
+			attestation, err := runAttest(t.Context(), rwc, opts)
+			if err != nil {
+				t.Fatalf("runAttest(%+v) = %v, want nil", opts, err)
+			}
+			akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
+			if err != nil {
+				t.Fatalf("tpm2.DecodePublic() = %v, want nil", err)
+			}
+			if akPub.Type != tc.algo {
+				t.Errorf("runAttest(%+v) AK type = %v, want %v", opts, akPub.Type, tc.algo)
+			}
+		})
 	}
-	out, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attestation := &attestpb.Attestation{}
-	if err := proto.Unmarshal(out, attestation); err != nil {
-		t.Fatal(err)
-	}
-	akPub, err := tpm2.DecodePublic(attestation.GetAkPub())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if akPub.Type != tpm2.AlgECC {
-		t.Errorf("execute(%q) wrote an AK of type %v, want %v", args, akPub.Type, tpm2.AlgECC)
+}
+
+func TestAttestCommandRejectsInvalidFlags(t *testing.T) {
+	args := []string{"attest", "--key", "EK"}
+	if err := execute(args, nil); !errors.Is(err, errUnknownKey) {
+		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownKey)
 	}
 }
 
@@ -563,70 +557,86 @@ func TestAttestWritesToStdoutByDefault(t *testing.T) {
 	}
 }
 
-func TestAttestRejectsTEENonceWithoutTEETechnology(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	args := []string{"attest", "--nonce", "1234", "--tee-nonce", "abcd", "--output", os.DevNull}
-	want := "use of --tee-nonce requires specifying TEE hardware type with --tee-technology"
-	if got := fmt.Sprint(execute(args, rwc)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
+func TestParseAttestFlagsValidationErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{
+			name:    "empty_nonce",
+			args:    nil,
+			wantErr: errEmptyNonce,
+		},
+		{
+			name:    "tee_nonce_without_technology",
+			args:    []string{"--nonce", "1234", "--tee-nonce", "abcd"},
+			wantErr: errTEENonceWithoutTech,
+		},
+		{
+			name:    "unknown_tee_technology",
+			args:    []string{"--nonce", "1234", "--tee-technology", "sev"},
+			wantErr: errUnknownTEETechnology,
+		},
+		{
+			name:    "unknown_key",
+			args:    []string{"--nonce", "1234", "--key", "EK"},
+			wantErr: errUnknownKey,
+		},
+		{
+			name:    "unknown_format",
+			args:    []string{"--nonce", "1234", "--format", "json"},
+			wantErr: errUnknownFormat,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseAttestFlags(tc.args); !errors.Is(err, tc.wantErr) {
+				t.Errorf("parseAttestFlags(%q) = %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
 	}
 }
 
-func TestAttestRejectsUnknownTEETechnology(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	args := []string{"attest", "--nonce", "1234", "--tee-technology", "sev", "--output", os.DevNull}
-	want := "tee-technology should be either empty or should have values sev-snp or tdx"
-	if got := fmt.Sprint(execute(args, rwc)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
+func TestParseAttestFlagsFlagErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown_algo", args: []string{"--algo", "sha256"}},
+		{name: "odd_length_nonce", args: []string{"--nonce", "123"}},
+		{name: "non_hex_nonce", args: []string{"--nonce", "zz"}},
+		{name: "odd_length_tee_nonce", args: []string{"--tee-technology", "tdx", "--tee-nonce", "123"}},
+		{name: "non_hex_tee_nonce", args: []string{"--tee-technology", "tdx", "--tee-nonce", "zz"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseAttestFlags(tc.args); err == nil {
+				t.Errorf("parseAttestFlags(%q) = nil, want non-nil error", tc.args)
+			}
+		})
 	}
 }
 
-func TestAttestRejectsUnknownKey(t *testing.T) {
-	args := []string{"attest", "--key", "EK"}
-	if err := execute(args, nil); !errors.Is(err, errUnknownKey) {
-		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownKey)
+func TestAttestFlagsParseRejectsUnsupportedAlgo(t *testing.T) {
+	flags := attestFlags{
+		key:     string(attestKeyAK),
+		keyAlgo: tpm2.AlgSHA256,
+		format:  string(outputFormatBinaryPB),
+	}
+	if _, err := flags.parse(); !errors.Is(err, errUnsupportedKeyAlgo) {
+		t.Errorf("flags.parse() = %v, want %v", err, errUnsupportedKeyAlgo)
 	}
 }
 
-func TestAttestRejectsUnknownFormat(t *testing.T) {
-	args := []string{"attest", "--format", "json"}
-	if err := execute(args, nil); !errors.Is(err, errUnknownFormat) {
-		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownFormat)
+func TestRunAttestRejectsEmptyTEETechnology(t *testing.T) {
+	opts := attestOptions{
+		key:     attestKeyAK,
+		keyAlgo: tpm2.AlgRSA,
+		nonce:   []byte{0x12, 0x34},
+		tee:     &teeOptions{},
 	}
-}
-
-func TestAttestRejectsUnknownAlgo(t *testing.T) {
-	args := []string{"attest", "--algo", "sha256"}
-	want := `invalid argument "sha256" for "--algo" flag`
-	if got := fmt.Sprint(execute(args, nil)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
-	}
-}
-
-func TestAttestRejectsOddLengthNonce(t *testing.T) {
-	args := []string{"attest", "--nonce", "123"}
-	want := `invalid argument "123" for "--nonce" flag`
-	if got := fmt.Sprint(execute(args, nil)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
-	}
-}
-
-func TestAttestRejectsNonHexNonce(t *testing.T) {
-	args := []string{"attest", "--nonce", "zz"}
-	want := `invalid argument "zz" for "--nonce" flag`
-	if got := fmt.Sprint(execute(args, nil)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
-	}
-}
-
-func TestAttestRejectsOddLengthTEENonce(t *testing.T) {
-	args := []string{"attest", "--tee-nonce", "123"}
-	want := `invalid argument "123" for "--tee-nonce" flag`
-	if got := fmt.Sprint(execute(args, nil)); !strings.Contains(got, want) {
-		t.Errorf("execute(%q) = %q, want error containing %q", args, got, want)
+	if _, err := runAttest(t.Context(), nil, opts); !errors.Is(err, errUnknownTEETechnology) {
+		t.Errorf("runAttest(%+v) = %v, want %v", opts, err, errUnknownTEETechnology)
 	}
 }
