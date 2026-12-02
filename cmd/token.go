@@ -22,7 +22,6 @@ import (
 	"github.com/google/go-tpm-tools/verifier/util"
 	"github.com/google/go-tpm/legacy/tpm2"
 	"github.com/spf13/cobra"
-	"golang.org/x/oauth2/google"
 	"google.golang.org/api/option"
 )
 
@@ -160,43 +159,55 @@ func parseTokenFlags(cmd *cobra.Command) (tokenOptions, error) {
 	return opts, nil
 }
 
-// If hardware technology needs a variable length teenonce then please modify the flags description
-var tokenCmd = &cobra.Command{
-	Use:   "token",
-	Short: "Attest and fetch an OIDC token from Google Attestation Verification Service.",
-	Long: `Gather attestation report and send it to Google Attestation Verification Service for an OIDC token.
+func newTokenCmd(o *gotpmOptions) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "token",
+		Short: "Attest and fetch an OIDC token from Google Attestation Verification Service.",
+		Long: `Gather attestation report and send it to Google Attestation Verification Service for an OIDC token.
 The OIDC token includes claims regarding the GCE VM, which is verified by Attestation Verification Service. Note that Confidential Computing API needs to be enabled for your account to access Google Attestation Verification Service https://console.cloud.google.com/apis/api/confidentialcomputing.googleapis.com.
 --algo flag overrides the public key algorithm for the GCE TPM attestation key. If not provided then by default rsa is used.
 `,
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		_ = args
-		opts, err := parseTokenFlags(cmd)
-		if err != nil {
-			return err
-		}
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts, err := parseTokenFlags(cmd)
+			if err != nil {
+				return err
+			}
 
-		rwc, err := openTPM()
-		if err != nil {
-			return err
-		}
-		defer rwc.Close()
+			rwc, err := o.openTPM()
+			if err != nil {
+				return err
+			}
+			defer rwc.Close()
 
-		opts.Debug = debugOutput()
-		token, err := runToken(cmd.Context(), rwc, opts)
-		if err != nil {
-			return err
-		}
+			httpClient, err := o.httpClient(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("creating HTTP client: %w", err)
+			}
+			opts.Debug = o.debugOutput()
+			opts.HTTPClient = httpClient
+			token, err := runToken(cmd.Context(), rwc, opts)
+			if err != nil {
+				return err
+			}
 
-		if opts.OutputPath == "" {
-			fmt.Fprintf(messageOutput(), "%s\n", token)
+			if opts.OutputPath == "" {
+				if _, err := fmt.Fprintf(o.messageOutput(), "%s\n", token); err != nil {
+					return fmt.Errorf("writing token: %w", err)
+				}
+				return nil
+			}
+			if err := os.WriteFile(opts.OutputPath, token, 0644); err != nil {
+				return fmt.Errorf("failed to write token: %w", err)
+			}
 			return nil
-		}
-		if err := os.WriteFile(opts.OutputPath, token, 0644); err != nil {
-			return fmt.Errorf("failed to write token: %w", err)
-		}
-		return nil
-	},
+		},
+	}
+	addTokenFlags(cmd)
+	// TODO: Add TEE hardware OIDC token generation. If hardware technology needs
+	// a variable-length tee-nonce, update the flag description.
+	// addTeeNonceflag(cmd)
+	return cmd
 }
 
 // runToken retrieves an OIDC claims token from the verification service using the provided TPM.
@@ -215,11 +226,7 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		opts.MDSClient = metadata.NewClient(nil)
 	}
 	if opts.HTTPClient == nil {
-		var err error
-		opts.HTTPClient, err = google.DefaultClient(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create HTTP client: %w", err)
-		}
+		return nil, errors.New("missing HTTP client")
 	}
 
 	fmt.Fprintf(debug, "Attestation Address is set to %s\n", opts.VerifierEndpoint)
@@ -392,10 +399,4 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 
 	fmt.Fprintf(debug, "%s\nNote: these Claims are for debugging purpose and not verified\n", claimsString)
 	return token, nil
-}
-
-func init() {
-	addTokenFlags(tokenCmd)
-	// TODO: Add TEE hardware OIDC token generation
-	// addTeeNonceflag(tokenCmd)
 }
