@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-tpm-tools/client"
+	"github.com/spf13/cobra"
 )
 
 // extTPMWrapper is designed to wrap an external TPM to provide some overriding
@@ -69,6 +71,46 @@ func executeOutput(args []string, tpm io.ReadWriter) ([]byte, error) {
 	return out.Bytes(), err
 }
 
+func parseRootFlags(args []string) (rootOptions, error) {
+	var flags rootFlags
+	cmd := &cobra.Command{}
+	addRootFlags(cmd, &flags)
+	if err := cmd.ParseFlags(args); err != nil {
+		return rootOptions{}, err
+	}
+	return flags.parse()
+}
+
+func TestParseRootFlags(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want rootOptions
+	}{
+		{name: "defaults", want: rootOptions{output: outputNormal}},
+		{name: "quiet", args: []string{"--quiet"}, want: rootOptions{output: outputQuiet}},
+		{name: "verbose", args: []string{"--verbose"}, want: rootOptions{output: outputVerbose}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseRootFlags(tc.args)
+			if err != nil {
+				t.Fatalf("parseRootFlags(%q) = %v, want nil", tc.args, err)
+			}
+			if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(rootOptions{})); diff != "" {
+				t.Errorf("parseRootFlags(%q) returned unexpected diff (-want +got):\n%s", tc.args, diff)
+			}
+		})
+	}
+}
+
+func TestParseRootFlagsRejectsQuietAndVerbose(t *testing.T) {
+	args := []string{"--quiet", "--verbose"}
+	if _, err := parseRootFlags(args); !errors.Is(err, errQuietAndVerbose) {
+		t.Errorf("parseRootFlags(%q) = %v, want %v", args, err, errQuietAndVerbose)
+	}
+}
+
 func TestRootRejectsQuietAndVerbose(t *testing.T) {
 	args := []string{"--quiet", "--verbose", "flush", "all"}
 	if err := execute(args, nil); !errors.Is(err, errQuietAndVerbose) {
@@ -98,12 +140,11 @@ func TestRootForwardsTPMPath(t *testing.T) {
 
 func TestRootOutputWriters(t *testing.T) {
 	tests := []struct {
-		name    string
-		quiet   bool
-		verbose bool
-		writer  func(*gotpmOptions) io.Writer
-		input   string
-		want    string
+		name   string
+		output outputMode
+		writer func(*gotpmOptions) io.Writer
+		input  string
+		want   string
 	}{
 		{
 			name:   "message_default",
@@ -113,7 +154,7 @@ func TestRootOutputWriters(t *testing.T) {
 		},
 		{
 			name:   "message_quiet",
-			quiet:  true,
+			output: outputQuiet,
 			writer: (*gotpmOptions).messageOutput,
 			input:  "hello",
 			want:   "",
@@ -125,20 +166,19 @@ func TestRootOutputWriters(t *testing.T) {
 			want:   "",
 		},
 		{
-			name:    "debug_verbose",
-			verbose: true,
-			writer:  (*gotpmOptions).debugOutput,
-			input:   "debug",
-			want:    "debug",
+			name:   "debug_verbose",
+			output: outputVerbose,
+			writer: (*gotpmOptions).debugOutput,
+			input:  "debug",
+			want:   "debug",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			o := &gotpmOptions{
-				quiet:   tc.quiet,
-				verbose: tc.verbose,
-				out:     func() io.Writer { return &buf },
+				root: rootOptions{output: tc.output},
+				out:  func() io.Writer { return &buf },
 			}
 			if _, err := fmt.Fprint(tc.writer(o), tc.input); err != nil {
 				t.Fatalf("fmt.Fprint() = %v, want nil", err)

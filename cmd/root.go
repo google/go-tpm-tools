@@ -14,13 +14,54 @@ import (
 
 var errQuietAndVerbose = errors.New("cannot specify both --quiet and --verbose")
 
+type outputMode int
+
+const (
+	outputNormal outputMode = iota
+	outputQuiet
+	outputVerbose
+)
+
+type rootFlags struct {
+	quiet   bool
+	verbose bool
+	tpmPath string
+}
+
+type rootOptions struct {
+	output  outputMode
+	tpmPath string
+}
+
+func addRootFlags(cmd *cobra.Command, f *rootFlags) {
+	cmd.PersistentFlags().BoolVar(&f.quiet, "quiet", false,
+		"print nothing if command is successful")
+	cmd.PersistentFlags().BoolVar(&f.verbose, "verbose", false,
+		"print additional info to stdout")
+	addTPMPathFlag(cmd, &f.tpmPath)
+}
+
+func (f rootFlags) parse() (rootOptions, error) {
+	if f.quiet && f.verbose {
+		return rootOptions{}, errQuietAndVerbose
+	}
+	mode := outputNormal
+	if f.quiet {
+		mode = outputQuiet
+	} else if f.verbose {
+		mode = outputVerbose
+	}
+	return rootOptions{
+		output:  mode,
+		tpmPath: f.tpmPath,
+	}, nil
+}
+
 type gotpmOptions struct {
 	tpmOpener  func(tpmPath string) (io.ReadWriteCloser, error)
 	httpClient func(context.Context) (*http.Client, error)
 	out        func() io.Writer
-	quiet      bool
-	verbose    bool
-	tpmPath    string
+	root       rootOptions
 }
 
 // NewGotpmCmd returns the entrypoint for gotpm.
@@ -31,6 +72,7 @@ func NewGotpmCmd() *cobra.Command {
 }
 
 func newGotpmCmd(tpmOpener func(tpmPath string) (io.ReadWriteCloser, error), httpClient func(context.Context) (*http.Client, error)) *cobra.Command {
+	var flags rootFlags
 	o := &gotpmOptions{
 		tpmOpener:  tpmOpener,
 		httpClient: httpClient,
@@ -42,19 +84,17 @@ func newGotpmCmd(tpmOpener func(tpmPath string) (io.ReadWriteCloser, error), htt
 This tool allows performing TPM2 operations from the command line.
 See the per-command documentation for more information.`,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if o.quiet && o.verbose {
-				return errQuietAndVerbose
+			opts, err := flags.parse()
+			if err != nil {
+				return err
 			}
+			o.root = opts
 			cmd.SilenceUsage = true
 			return nil
 		},
 	}
 	o.out = root.OutOrStdout
-	root.PersistentFlags().BoolVar(&o.quiet, "quiet", false,
-		"print nothing if command is successful")
-	root.PersistentFlags().BoolVar(&o.verbose, "verbose", false,
-		"print additional info to stdout")
-	addTPMPathFlag(root, &o.tpmPath)
+	addRootFlags(root, &flags)
 	hideHelp(root)
 	root.AddCommand(
 		newAttestCmd(o),
@@ -71,14 +111,14 @@ See the per-command documentation for more information.`,
 }
 
 func (o *gotpmOptions) messageOutput() io.Writer {
-	if o.quiet {
+	if o.root.output == outputQuiet {
 		return io.Discard
 	}
 	return o.out()
 }
 
 func (o *gotpmOptions) debugOutput() io.Writer {
-	if o.verbose {
+	if o.root.output == outputVerbose {
 		return o.out()
 	}
 	return io.Discard
