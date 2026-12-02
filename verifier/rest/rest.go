@@ -385,20 +385,48 @@ func convertCSRequestToREST(request verifier.VerifyAttestationRequest) (*ccpb.Ve
 	return csReq, nil
 }
 
+func convertGpuInfoToREST(gpuQuote *attestationpb.GpuInfo) *ccpb.NvidiaAttestation_GpuInfo {
+	if gpuQuote == nil {
+		return nil
+	}
+	return &ccpb.NvidiaAttestation_GpuInfo{
+		Uuid:                        gpuQuote.GetUuid(),
+		DriverVersion:               gpuQuote.GetDriverVersion(),
+		VbiosVersion:                gpuQuote.GetVbiosVersion(),
+		GpuArchitectureType:         convertGPUArchToREST(gpuQuote.GetGpuArchitectureType()),
+		AttestationCertificateChain: gpuQuote.GetAttestationCertificateChain(),
+		AttestationReport:           gpuQuote.GetAttestationReport(),
+	}
+}
+
 func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport) *ccpb.NvidiaAttestation {
-	// GCA only supports SPT attestation.
-	if nvAtt.GetSpt() != nil {
+	if spt := nvAtt.GetSpt(); spt != nil {
+		gpuQuote := convertGpuInfoToREST(spt.GetGpuQuote())
+		if gpuQuote == nil {
+			return nil
+		}
 		return &ccpb.NvidiaAttestation{
 			CcFeature: &ccpb.NvidiaAttestation_Spt{
 				Spt: &ccpb.NvidiaAttestation_SinglePassthroughAttestation{
-					GpuQuote: &ccpb.NvidiaAttestation_GpuInfo{
-						Uuid:                        nvAtt.GetSpt().GetGpuQuote().GetUuid(),
-						DriverVersion:               nvAtt.GetSpt().GetGpuQuote().GetDriverVersion(),
-						VbiosVersion:                nvAtt.GetSpt().GetGpuQuote().GetVbiosVersion(),
-						GpuArchitectureType:         convertGPUArchToREST(nvAtt.GetSpt().GetGpuQuote().GetGpuArchitectureType()),
-						AttestationCertificateChain: nvAtt.GetSpt().GetGpuQuote().GetAttestationCertificateChain(),
-						AttestationReport:           nvAtt.GetSpt().GetGpuQuote().GetAttestationReport(),
-					},
+					GpuQuote: gpuQuote,
+				},
+			},
+		}
+	}
+	if mpt := nvAtt.GetMpt(); mpt != nil {
+		gpuQuotes := make([]*ccpb.NvidiaAttestation_GpuInfo, 0, len(mpt.GetGpuQuotes()))
+		for _, q := range mpt.GetGpuQuotes() {
+			if converted := convertGpuInfoToREST(q); converted != nil {
+				gpuQuotes = append(gpuQuotes, converted)
+			}
+		}
+		if len(gpuQuotes) == 0 {
+			return nil
+		}
+		return &ccpb.NvidiaAttestation{
+			CcFeature: &ccpb.NvidiaAttestation_Mpt{
+				Mpt: &ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{
+					GpuQuotes: gpuQuotes,
 				},
 			},
 		}
