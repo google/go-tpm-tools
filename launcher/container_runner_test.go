@@ -879,6 +879,7 @@ type fakeTask struct {
 	containerd.Task
 	startFunc    func(ctx context.Context) error
 	waitFunc     func(ctx context.Context) (<-chan containerd.ExitStatus, error)
+	deleteFunc   func(ctx context.Context, opts ...containerd.ProcessDeleteOpts)
 	ioFunc       func() cio.IO
 	startCalled  bool
 	deleteCalled bool
@@ -902,9 +903,12 @@ func (f *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, erro
 	return ch, nil
 }
 
-func (f *fakeTask) Delete(_ context.Context, _ ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+func (f *fakeTask) Delete(ctx context.Context, opts ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
 	f.deleteCalled = true
 	f.callLog = append(f.callLog, "delete")
+	if f.deleteFunc != nil {
+		f.deleteFunc(ctx, opts...)
+	}
 	return containerd.NewExitStatus(0, time.Now(), nil), nil
 }
 
@@ -1542,6 +1546,114 @@ func TestRun_TeardownOrder(t *testing.T) {
 		t.Errorf("expected task.IO().Wait() to be called")
 	}
 	wantCalls := []string{"io_wait", "delete"}
+	if diff := cmp.Diff(wantCalls, task.callLog); diff != "" {
+		t.Errorf("task call ordering mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func newTaskTestRunner(task *fakeTask) *ContainerRunner {
+	return &ContainerRunner{
+		container: &fakeContainer{
+			newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+				return task, nil
+			},
+		},
+		attestAgent: &fakeAttestationAgent{},
+		launchSpec: spec.LaunchSpec{
+			DisableGcaRefresh: true,
+			LogRedirect:       spec.Nowhere,
+		},
+		logger: logging.SimpleLogger(),
+	}
+}
+
+func TestRun_StartFailureDeletesTaskWithoutIOWait(t *testing.T) {
+	var deleteOptsCount int
+	task := &fakeTask{
+		startFunc: func(context.Context) error {
+			return errors.New("start failed")
+		},
+		deleteFunc: func(_ context.Context, opts ...containerd.ProcessDeleteOpts) {
+			deleteOptsCount = len(opts)
+		},
+	}
+	fakeIOInst := &fakeIO{
+		onWait: func() {
+			task.callLog = append(task.callLog, "io_wait")
+		},
+	}
+	task.ioFunc = func() cio.IO {
+		return fakeIOInst
+	}
+
+	if err := newTaskTestRunner(task).Run(t.Context()); err == nil {
+		t.Error("runner.Run() error = nil, want non-nil error")
+	}
+	if deleteOptsCount == 0 {
+		t.Errorf("task.Delete() opts count = 0, want WithProcessKill option")
+	}
+	wantCalls := []string{"delete"}
+	if diff := cmp.Diff(wantCalls, task.callLog); diff != "" {
+		t.Errorf("task call ordering mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestRun_DeleteTaskUsesUncanceledBoundedContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var deleteCtxErr error
+	var hasDeadline bool
+	task := &fakeTask{
+		startFunc: func(context.Context) error {
+			cancel()
+			return errors.New("start failed")
+		},
+		deleteFunc: func(delCtx context.Context, _ ...containerd.ProcessDeleteOpts) {
+			deleteCtxErr = delCtx.Err()
+			_, hasDeadline = delCtx.Deadline()
+		},
+	}
+
+	if err := newTaskTestRunner(task).Run(ctx); err == nil {
+		t.Error("runner.Run() error = nil, want non-nil error")
+	}
+	if deleteCtxErr != nil {
+		t.Errorf("task.Delete() ctx.Err() = %v, want nil", deleteCtxErr)
+	}
+	if !hasDeadline {
+		t.Errorf("task.Delete() context has no deadline, want timeout")
+	}
+}
+
+func TestRun_ExitStatusErrorDeletesTaskWithoutIOWait(t *testing.T) {
+	var deleteOptsCount int
+	task := &fakeTask{
+		waitFunc: func(_ context.Context) (<-chan containerd.ExitStatus, error) {
+			ch := make(chan containerd.ExitStatus, 1)
+			ch <- *containerd.NewExitStatus(containerd.UnknownExitStatus, time.Now(), errors.New("wait RPC failed"))
+			return ch, nil
+		},
+		deleteFunc: func(_ context.Context, opts ...containerd.ProcessDeleteOpts) {
+			deleteOptsCount = len(opts)
+		},
+	}
+	fakeIOInst := &fakeIO{
+		onWait: func() {
+			task.callLog = append(task.callLog, "io_wait")
+		},
+	}
+	task.ioFunc = func() cio.IO {
+		return fakeIOInst
+	}
+
+	if err := newTaskTestRunner(task).Run(t.Context()); err == nil {
+		t.Error("runner.Run() error = nil, want non-nil error")
+	}
+	if deleteOptsCount == 0 {
+		t.Errorf("task.Delete() opts count = 0, want WithProcessKill option")
+	}
+	wantCalls := []string{"delete"}
 	if diff := cmp.Diff(wantCalls, task.callLog); diff != "" {
 		t.Errorf("task call ordering mismatch (-want +got):\n%s", diff)
 	}
