@@ -96,46 +96,56 @@ func TestRootForwardsTPMPath(t *testing.T) {
 	}
 }
 
-func TestRootMessageOutputDefault(t *testing.T) {
-	var buf bytes.Buffer
-	o := &gotpmOptions{out: func() io.Writer { return &buf }}
-	if _, err := fmt.Fprint(o.messageOutput(), "hello"); err != nil {
-		t.Fatalf("fmt.Fprint(messageOutput()) = %v, want nil", err)
+func TestRootOutputWriters(t *testing.T) {
+	tests := []struct {
+		name    string
+		quiet   bool
+		verbose bool
+		writer  func(*gotpmOptions) io.Writer
+		input   string
+		want    string
+	}{
+		{
+			name:   "message_default",
+			writer: (*gotpmOptions).messageOutput,
+			input:  "hello",
+			want:   "hello",
+		},
+		{
+			name:   "message_quiet",
+			quiet:  true,
+			writer: (*gotpmOptions).messageOutput,
+			input:  "hello",
+			want:   "",
+		},
+		{
+			name:   "debug_default",
+			writer: (*gotpmOptions).debugOutput,
+			input:  "debug",
+			want:   "",
+		},
+		{
+			name:    "debug_verbose",
+			verbose: true,
+			writer:  (*gotpmOptions).debugOutput,
+			input:   "debug",
+			want:    "debug",
+		},
 	}
-	if buf.String() != "hello" {
-		t.Errorf("messageOutput() wrote %q, want %q", buf.String(), "hello")
-	}
-}
-
-func TestRootMessageOutputQuiet(t *testing.T) {
-	var buf bytes.Buffer
-	o := &gotpmOptions{quiet: true, out: func() io.Writer { return &buf }}
-	if _, err := fmt.Fprint(o.messageOutput(), "hello"); err != nil {
-		t.Fatalf("fmt.Fprint(messageOutput()) = %v, want nil", err)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("messageOutput() with quiet wrote %q, want empty", buf.String())
-	}
-}
-
-func TestRootDebugOutputDefault(t *testing.T) {
-	var buf bytes.Buffer
-	o := &gotpmOptions{out: func() io.Writer { return &buf }}
-	if _, err := fmt.Fprint(o.debugOutput(), "debug"); err != nil {
-		t.Fatalf("fmt.Fprint(debugOutput()) = %v, want nil", err)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("debugOutput() wrote %q, want empty", buf.String())
-	}
-}
-
-func TestRootDebugOutputVerbose(t *testing.T) {
-	var buf bytes.Buffer
-	o := &gotpmOptions{verbose: true, out: func() io.Writer { return &buf }}
-	if _, err := fmt.Fprint(o.debugOutput(), "debug"); err != nil {
-		t.Fatalf("fmt.Fprint(debugOutput()) = %v, want nil", err)
-	}
-	if buf.String() != "debug" {
-		t.Errorf("debugOutput() with verbose wrote %q, want %q", buf.String(), "debug")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			o := &gotpmOptions{
+				quiet:   tc.quiet,
+				verbose: tc.verbose,
+				out:     func() io.Writer { return &buf },
+			}
+			if _, err := fmt.Fprint(tc.writer(o), tc.input); err != nil {
+				t.Fatalf("fmt.Fprint() = %v, want nil", err)
+			}
+			if buf.String() != tc.want {
+				t.Errorf("wrote %q, want %q", buf.String(), tc.want)
+			}
+		})
 	}
 }
