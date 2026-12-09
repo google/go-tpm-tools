@@ -233,14 +233,14 @@ func TestStageArtifactsCreatesDirAndDownloadsAll(t *testing.T) {
 		t.Fatalf("stageArtifacts() error = %v, want nil", err)
 	}
 	wantPaths := []string{
-		"/cos-nvidia-gpu-drivers/NVIDIA-Linux-x86_64-595.58.03.run",
-		"/cos-tools/19216.760.8/lakitu/nvidia-drivers-595.58.03.tgz",
+		"/cos-nvidia-gpu-drivers/NVIDIA-Linux-x86_64-595.112.07.run",
+		"/cos-tools/19216.760.8/lakitu/nvidia-drivers-595.112.07.tgz",
 		"/cos-tools/19216.760.8/lakitu/gpu_driver_versions.bin",
 	}
 	if !slices.Equal(gotPaths, wantPaths) {
 		t.Errorf("requested paths = %v, want %v", gotPaths, wantPaths)
 	}
-	for _, name := range []string{NvDriverVer595_58_03Runfile, prebuiltModulesFile, driverVersionsFile} {
+	for _, name := range []string{NvDriverVer595_112_07Runfile, prebuiltModulesFile, driverVersionsFile} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("os.Stat(%s) error = %v, want nil", name, err)
 		}
@@ -251,7 +251,7 @@ func TestInstallerArgs(t *testing.T) {
 	want := []string{
 		"/cos-gpu-installer",
 		"install",
-		"-version=595.58.03",
+		"-version=595.112.07",
 		"-host-dir=/var/lib/nvidia",
 		"--no-verify",
 		"-local-artifacts-dir=/root/var/lib/nvidia-artifacts",

@@ -90,7 +90,7 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 			di.logger.Warn(fmt.Sprintf("failed to remove %s: %v", artifactsHostDir, err))
 		}
 	}()
-	if err := stageArtifacts(ctx, di.httpClient, di.logger, artifactsHostDir, artifactsBaseURL, buildID, NvDriverVer595_58_03Digest, di.prebuiltModulesDigest, downloadAttemptTimeout, downloadBackoffPolicy); err != nil {
+	if err := stageArtifacts(ctx, di.httpClient, di.logger, artifactsHostDir, artifactsBaseURL, buildID, NvDriverVer595_112_07Digest, di.prebuiltModulesDigest, downloadAttemptTimeout, downloadBackoffPolicy); err != nil {
 		return fmt.Errorf("failed to stage GPU driver artifacts: %w", err)
 	}
 

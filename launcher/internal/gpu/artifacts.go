@@ -22,7 +22,7 @@ const (
 	artifactsHostDir       = "/var/lib/nvidia-artifacts"
 	artifactsBaseURL       = "https://storage.googleapis.com"
 	osReleasePath          = "/etc/os-release"
-	prebuiltModulesFile    = "nvidia-drivers-" + NvDriverVer595_58_03 + ".tgz"
+	prebuiltModulesFile    = "nvidia-drivers-" + NvDriverVer595_112_07 + ".tgz"
 	driverVersionsFile     = "gpu_driver_versions.bin"
 	downloadAttemptTimeout = 5 * time.Minute
 	downloadMaxRetries     = 3
@@ -32,7 +32,7 @@ func installerArgs() []string {
 	return []string{
 		"/cos-gpu-installer",
 		"install",
-		fmt.Sprintf("-version=%s", NvDriverVer595_58_03),
+		fmt.Sprintf("-version=%s", NvDriverVer595_112_07),
 		fmt.Sprintf("-host-dir=%s", InstallationHostDir),
 		"--no-verify",
 		fmt.Sprintf("-local-artifacts-dir=%s", path.Join("/root", artifactsHostDir)),
@@ -81,8 +81,8 @@ func stageArtifacts(ctx context.Context, client *http.Client, logger logging.Log
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
 	cosTools := fmt.Sprintf("%s/cos-tools/%s/lakitu", baseURL, buildID)
-	if err := retryDownload(ctx, logger, NvDriverVer595_58_03Runfile, attemptTimeout, newBackoff, func(ctx context.Context) error {
-		return downloadVerify(ctx, client, fmt.Sprintf("%s/cos-nvidia-gpu-drivers/%s", baseURL, NvDriverVer595_58_03Runfile), filepath.Join(dir, NvDriverVer595_58_03Runfile), runfileDigest)
+	if err := retryDownload(ctx, logger, NvDriverVer595_112_07Runfile, attemptTimeout, newBackoff, func(ctx context.Context) error {
+		return downloadVerify(ctx, client, fmt.Sprintf("%s/cos-nvidia-gpu-drivers/%s", baseURL, NvDriverVer595_112_07Runfile), filepath.Join(dir, NvDriverVer595_112_07Runfile), runfileDigest)
 	}); err != nil {
 		return err
 	}

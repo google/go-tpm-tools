@@ -36,7 +36,7 @@ func validDevInfo(overrides *nvattestpb.GpuInfo) *nvattestpb.GpuInfo {
 	info := &nvattestpb.GpuInfo{
 		Uuid:                        "gpu-0",
 		VbiosVersion:                "vbios-0",
-		DriverVersion:               NvDriverVer595_58_03,
+		DriverVersion:               NvDriverVer595_112_07,
 		GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_HOPPER,
 		AttestationReport:           []byte("fake-report-bytes"),
 		AttestationCertificateChain: []byte("fake-cert-chain-bytes"),
@@ -258,7 +258,7 @@ func TestCollectAttestationEvidence(t *testing.T) {
 						{
 							Uuid:                        "",
 							VbiosVersion:                "vbios-0",
-							DriverVersion:               NvDriverVer595_58_03,
+							DriverVersion:               NvDriverVer595_112_07,
 							GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_HOPPER,
 							AttestationReport:           []byte("fake-report-bytes"),
 							AttestationCertificateChain: []byte("fake-cert-chain-bytes"),
@@ -300,7 +300,7 @@ func TestCollectAttestationEvidence(t *testing.T) {
 						{
 							Uuid:                        "gpu-test-0",
 							VbiosVersion:                "",
-							DriverVersion:               NvDriverVer595_58_03,
+							DriverVersion:               NvDriverVer595_112_07,
 							GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_HOPPER,
 							AttestationReport:           []byte("fake-report-bytes"),
 							AttestationCertificateChain: []byte("fake-cert-chain-bytes"),
@@ -321,7 +321,7 @@ func TestCollectAttestationEvidence(t *testing.T) {
 						{
 							Uuid:                        "gpu-test-0",
 							VbiosVersion:                "vbios-0",
-							DriverVersion:               NvDriverVer595_58_03,
+							DriverVersion:               NvDriverVer595_112_07,
 							GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_UNSPECIFIED,
 							AttestationReport:           []byte("fake-report-bytes"),
 							AttestationCertificateChain: []byte("fake-cert-chain-bytes"),
@@ -342,7 +342,7 @@ func TestCollectAttestationEvidence(t *testing.T) {
 						{
 							Uuid:                        "gpu-test-0",
 							VbiosVersion:                "vbios-0",
-							DriverVersion:               NvDriverVer595_58_03,
+							DriverVersion:               NvDriverVer595_112_07,
 							GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_HOPPER,
 							AttestationReport:           nil,
 							AttestationCertificateChain: []byte("fake-cert-chain"),
@@ -363,7 +363,7 @@ func TestCollectAttestationEvidence(t *testing.T) {
 						{
 							Uuid:                        "gpu-test-0",
 							VbiosVersion:                "vbios-0",
-							DriverVersion:               NvDriverVer595_58_03,
+							DriverVersion:               NvDriverVer595_112_07,
 							GpuArchitecture:             nvattestpb.GpuArchitectureType_GPU_ARCHITECTURE_HOPPER,
 							AttestationReport:           []byte("fake-report"),
 							AttestationCertificateChain: nil,
