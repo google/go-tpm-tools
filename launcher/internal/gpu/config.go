@@ -11,16 +11,16 @@ const (
 	// InstallationContainerDir is the directory where gpu drivers will be available on the workload container.
 	InstallationContainerDir = "/usr/local/nvidia"
 	// InstallerImageRef is the hardcoded image reference for cos_gpu_installer
-	InstallerImageRef = "us.gcr.io/cos-cloud/cos-gpu-installer:v2.7.11"
-	// InstallerDigest is the expected digest for cos_gpu_installer:v2.7.11
-	InstallerDigest = "sha256:050c2a134eff464d17850474484372ee01b16a78936961fe5c07b1313bc04f3d"
-	// NvDriverVer595_58_03 is the version string for the driver
-	NvDriverVer595_58_03 = "595.58.03"
-	// NvDriverVer595_58_03Digest is driver run file digest downloaded from
-	// cos-nvidia-gpu-drivers/sha256/NVIDIA-Linux-x86_64-595.58.03.run.sha256
-	NvDriverVer595_58_03Digest = "8c0d4f967b7932c4ab5714272aee8103392b0a702c92afa555176d36205829f9"
-	// NvDriverVer595_58_03Runfile is the driver run file name
-	NvDriverVer595_58_03Runfile = "NVIDIA-Linux-x86_64-595.58.03.run"
+	InstallerImageRef = "us.gcr.io/cos-cloud/cos-gpu-installer:v2.8.1"
+	// InstallerDigest is the expected digest for cos_gpu_installer:v2.8.1
+	InstallerDigest = "sha256:e6a7c674f24fc54a84dd9c5182902a0c69cba374a80cecc2dd6d44e49a3f919a"
+	// NvDriverVer595_112_07 is the version string for the driver
+	NvDriverVer595_112_07 = "595.112.07"
+	// NvDriverVer595_112_07Digest is driver run file digest downloaded from
+	// cos-nvidia-gpu-drivers/sha256/NVIDIA-Linux-x86_64-595.112.07.run.sha256
+	NvDriverVer595_112_07Digest = "1a38ecd538a2da6232a7330184063af59e9fc946c908cca555bd07909848b9f0"
+	// NvDriverVer595_112_07Runfile is the driver run file name
+	NvDriverVer595_112_07Runfile = "NVIDIA-Linux-x86_64-595.112.07.run"
 	// PciDevicesDir is the directory containing PCI devices.
 	PciDevicesDir = "/sys/bus/pci/devices"
 )

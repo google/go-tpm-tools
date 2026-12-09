@@ -1,7 +1,7 @@
 substitutions:
-  '_BASE_IMAGE': 'cos-133-19999-44-277' # If left empty, will use the latest image in _BASE_IMAGE_FAMILY of _BASE_IMAGE_PROJECT
+  '_BASE_IMAGE': 'cos-133-19999-372-19' # If left empty, will use the latest image in _BASE_IMAGE_FAMILY of _BASE_IMAGE_PROJECT
   # _BASE_IMAGE_GPU_MODULES_SHA256 is the SHA-256 digest of cos-tools/<BUILD_ID>/lakitu/nvidia-drivers-<version>.tgz for _BASE_IMAGE and must be updated with _BASE_IMAGE.
-  '_BASE_IMAGE_GPU_MODULES_SHA256': 'f59ed2684c2ae441a2fd90a0e078d3d980047418e6eda2b4d310a7ae67ecb9f1'
+  '_BASE_IMAGE_GPU_MODULES_SHA256': '37cbed71e3b1c1c6a0b45af9e615282f4b035a18d9b69bb3046b2bacbe6babca'
   '_BASE_IMAGE_FAMILY': 'cos-133-lts'
   '_BASE_IMAGE_PROJECT': 'cos-cloud'
   '_OUTPUT_IMAGE_PREFIX': 'confidential-space'
@@ -93,7 +93,7 @@ steps:
     set -euo pipefail
     base_image=$(cat /workspace/base_image.txt)
     build_id=$(echo "${base_image}" | sed -E 's/^cos-([a-z]+-)?[0-9]+-//' | tr '-' '.')
-    driver_ver=$(sed -n 's/.*NvDriverVer595_58_03 = "\([^"]*\)".*/\1/p' launcher/internal/gpu/config.go)
+    driver_ver=$(sed -n 's/.*NvDriverVer595_112_07 = "\([^"]*\)".*/\1/p' launcher/internal/gpu/config.go)
     test -n "${driver_ver}"
     got=$(gcloud storage cat "gs://cos-tools/${build_id}/lakitu/nvidia-drivers-${driver_ver}.tgz" | sha256sum | cut -d ' ' -f 1)
     if [ "${got}" != "${GPU_MODULES_SHA256}" ]; then
