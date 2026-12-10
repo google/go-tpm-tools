@@ -87,7 +87,7 @@ func TestQuoteShouldFailWithNonSigningKey(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	srk, err := client.StorageRootKeyRSA(rwc)
+	srk, err := client.StorageRootKeyECC(rwc)
 	if err != nil {
 		t.Errorf("failed to generate SRK: %v", err)
 	}

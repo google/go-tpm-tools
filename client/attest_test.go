@@ -35,7 +35,7 @@ func TestKeyAttestSucceedsWithCertChainRetrieval(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer CheckedClose(t, rwc)
 
-	ak, err := AttestationKeyRSA(rwc)
+	ak, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Failed to generate test AK: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestKeyAttestGetCertificateChainConditions(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer CheckedClose(t, rwc)
 
-	ak, err := AttestationKeyRSA(rwc)
+	ak, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Failed to generate test AK: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestSevSnpQuoteProvider(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer CheckedClose(t, rwc)
 
-	ak, err := AttestationKeyRSA(rwc)
+	ak, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Failed to generate test AK: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestTdxDevice(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer CheckedClose(t, rwc)
 
-	ak, err := AttestationKeyRSA(rwc)
+	ak, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Failed to generate test AK: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestTdxQuoteProvider(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer CheckedClose(t, rwc)
 
-	ak, err := AttestationKeyRSA(rwc)
+	ak, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Failed to generate test AK: %v", err)
 	}

@@ -95,7 +95,7 @@ func TestNonce(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	if _, err := runAttest(t.Context(), rwc, attestOptions{key: attestKeyAK}); err == nil {
+	if _, err := runAttest(t.Context(), rwc, attestOptions{key: attestKeyAK, keyAlgo: tpm2.AlgECC}); err == nil {
 		t.Error("expected not-nil error")
 	}
 }
@@ -125,8 +125,9 @@ func TestFormatFlagPass(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
+				key:     attestKeyAK,
+				keyAlgo: tpm2.AlgECC,
+				nonce:   nonceBytes,
 			}
 			attestation, err := runAttest(context.Background(), rwc, opts)
 			if err != nil {
@@ -175,8 +176,9 @@ func TestFormatFlagFail(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
+				key:     attestKeyAK,
+				keyAlgo: tpm2.AlgECC,
+				nonce:   nonceBytes,
 			}
 			attestation, err := runAttest(context.Background(), rwc, opts)
 			if err != nil {
@@ -309,7 +311,7 @@ func TestSevAttestTeeNonceFail(t *testing.T) {
 		},
 	}, &sgtest.DeviceOptions{Now: time.Now()}, t)
 
-	ak, err := client.AttestationKeyRSA(rwc)
+	ak, err := client.AttestationKeyECC(rwc)
 	if err != nil {
 		t.Error(err)
 	}
@@ -336,7 +338,7 @@ func TestTdxAttestTeeNonceFail(t *testing.T) {
 		},
 	}, t)
 
-	ak, err := client.AttestationKeyRSA(rwc)
+	ak, err := client.AttestationKeyECC(rwc)
 	if err != nil {
 		t.Error(err)
 	}
@@ -529,7 +531,7 @@ func TestAttestWritesTextproto(t *testing.T) {
 	defer client.CheckedClose(t, rwc)
 	output := filepath.Join(t.TempDir(), "attestation.textproto")
 
-	attestArgs := []string{"attest", "--nonce", "1234", "--format", "textproto", "--output", output}
+	attestArgs := []string{"attest", "--nonce", "1234", "--algo", "ecc", "--format", "textproto", "--output", output}
 	if err := execute(attestArgs, rwc); err != nil {
 		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
 	}
@@ -543,7 +545,7 @@ func TestAttestWritesToStdoutByDefault(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	args := []string{"attest", "--nonce", "1234"}
+	args := []string{"attest", "--nonce", "1234", "--algo", "ecc"}
 	out, err := executeOutput(args, rwc)
 	if err != nil {
 		t.Fatalf("executeOutput(%q) = %v, want nil", args, err)

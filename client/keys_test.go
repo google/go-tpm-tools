@@ -33,7 +33,7 @@ func TestNameMatchesPublicArea(t *testing.T) {
 func TestCreateSigningKeysInHierarchies(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-	template := client.AKTemplateRSA()
+	template := client.AKTemplateECC()
 
 	// We are not authorized to create keys in the Platform Hierarchy
 	for _, hierarchy := range []tpmutil.Handle{tpm2.HandleOwner, tpm2.HandleEndorsement, tpm2.HandleNull} {
@@ -220,7 +220,7 @@ func TestLoadCachedKey(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	createdKey, err := client.NewKey(rwc, tpm2.HandleNull, client.SRKTemplateRSA())
+	createdKey, err := client.NewKey(rwc, tpm2.HandleNull, client.SRKTemplateECC())
 	if err != nil {
 		t.Fatalf("NewKey() returned error: %v", err)
 	}

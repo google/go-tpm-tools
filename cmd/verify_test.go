@@ -30,7 +30,7 @@ func TestVerifyNoncePass(t *testing.T) {
 	defer os.RemoveAll(file1)
 	defer os.RemoveAll(file2)
 
-	attestArgs := []string{"attest", "--nonce", "1234", "--key", "AK", "--tee-nonce", "", "--output", file1, "--tee-technology", ""}
+	attestArgs := []string{"attest", "--nonce", "1234", "--key", "AK", "--algo", "ecc", "--tee-nonce", "", "--output", file1, "--tee-technology", ""}
 	if err := execute(attestArgs, rwc); err != nil {
 		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
 	}
@@ -49,7 +49,7 @@ func TestVerifyNonceFail(t *testing.T) {
 	defer os.RemoveAll(file1)
 	defer os.RemoveAll(file2)
 
-	attestArgs := []string{"attest", "--nonce", "1234", "--output", file1}
+	attestArgs := []string{"attest", "--nonce", "1234", "--algo", "ecc", "--output", file1}
 	if err := execute(attestArgs, rwc); err != nil {
 		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
 	}
@@ -206,7 +206,7 @@ func createAttestationWithFakeTdx(tpmNonce []byte, teeNonce []byte, tb *testing.
 	tdxEventLog := test.CreateTpm2EventLog(3) // Enum 3- TDX
 	rwc := test.GetSimulatorWithLog(tb, tdxEventLog)
 	defer client.CheckedClose(tb, rwc)
-	ak, err := client.AttestationKeyRSA(rwc)
+	ak, err := client.AttestationKeyECC(rwc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate AK: %v", err)
 	}
