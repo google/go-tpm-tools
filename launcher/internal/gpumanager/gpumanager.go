@@ -9,6 +9,7 @@ import (
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -23,6 +24,10 @@ const (
 	DefaultPollInterval = 5 * time.Second
 
 	rpcTimeout = 10 * time.Second
+	// minConnectTimeout is the least time that gRPC gives one connection
+	// attempt. It restores the gRPC default, which grpc.WithConnectParams
+	// replaces with zero.
+	minConnectTimeout = 20 * time.Second
 )
 
 // Logger is the subset of the launcher logger used here.
@@ -40,9 +45,19 @@ type healthzFunc func(ctx context.Context) (*gpumanagerpb.GetHealthzResponse, er
 // fails closed: the GPUs must not be used unless this returns nil.
 //
 // The socket may not exist yet when this is called, since gpu-manager starts
-// in parallel with the launcher; connection errors are retried until timeout.
+// in parallel with the launcher; the connection is retried until timeout, with
+// the reconnect backoff capped at pollInterval (plus gRPC's default jitter).
 func WaitForReady(ctx context.Context, socketPath string, timeout, pollInterval time.Duration, logger Logger) error {
-	conn, err := grpc.NewClient("unix://"+socketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// By default, gRPC waits up to two minutes between connection attempts.
+	// That would hide the socket from the launcher long after gpu-manager
+	// creates it.
+	reconnect := backoff.DefaultConfig
+	reconnect.BaseDelay = min(reconnect.BaseDelay, pollInterval)
+	reconnect.MaxDelay = pollInterval
+	conn, err := grpc.NewClient("unix://"+socketPath,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: reconnect, MinConnectTimeout: minConnectTimeout}),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to create gpu-manager client for %s: %w", socketPath, err)
 	}
