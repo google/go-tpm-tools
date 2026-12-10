@@ -15,6 +15,7 @@ print_usage() {
     echo "  -a <gpuCount>: number of GPU(s) to use for the VM (optional)"
     echo "  -v <fakeVerifier>: true or false (default: true)"
     echo "  -s <subnetName>: subnet name for the VM (optional)"
+    echo "  -e <serviceAccount>: service account email for the VM (optional; defaults to VM_SERVICE_ACCOUNT env var)"
     echo "  -6: enable IPv6 dual-stack on the VM (optional)"
     exit 1
 }
@@ -94,6 +95,11 @@ create_vm() {
     SUBNET_FLAG="--subnet=${SUBNET_NAME}"
   fi
 
+  SERVICE_ACCOUNT_FLAG=""
+  if [ -n "$SERVICE_ACCOUNT" ]; then
+    SERVICE_ACCOUNT_FLAG="--service-account=${SERVICE_ACCOUNT}"
+  fi
+
   # If given a region, use bulk create to pick a zone with available capacity.
   CREATE_CMD="instances create $VM_NAME --zone=$ZONE"
   if [[ "$ZONE" != *-*-* ]]; then
@@ -114,6 +120,7 @@ create_vm() {
     --instance-termination-action=DELETE \
     --max-run-duration=1h \
     $SUBNET_FLAG \
+    $SERVICE_ACCOUNT_FLAG \
     $STACK_TYPE_FLAG \
     $APPEND_METADATA \
     $APPEND_METADATA_FILE
@@ -131,11 +138,12 @@ GPU_TYPE=''
 GPU_COUNT=''
 USE_FAKE_VERIFIER='true'
 SUBNET_NAME=''
+SERVICE_ACCOUNT="${VM_SERVICE_ACCOUNT:-}"
 STACK_TYPE_FLAG=''
 
 # In getopts, a ':' following a letter means that that flag takes an argument.
 # For example, i: means -i takes an additional argument.
-while getopts 'i:f:m:p:n:z:c:t:g:a:v:s:6' flag; do
+while getopts 'i:f:m:p:n:z:c:t:g:a:v:s:e:6' flag; do
   case "${flag}" in
     i) IMAGE_NAME=${OPTARG} ;;
     f) METADATA_FILE=${OPTARG} ;;
@@ -149,6 +157,7 @@ while getopts 'i:f:m:p:n:z:c:t:g:a:v:s:6' flag; do
     a) GPU_COUNT=${OPTARG} ;;
     v) USE_FAKE_VERIFIER=${OPTARG} ;;
     s) SUBNET_NAME=${OPTARG} ;;
+    e) SERVICE_ACCOUNT=${OPTARG} ;;
     6) STACK_TYPE_FLAG='--stack-type=IPV4_IPV6' ;;
     *) print_usage ;;
   esac

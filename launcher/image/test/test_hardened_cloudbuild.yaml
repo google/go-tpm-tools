@@ -3,6 +3,7 @@ substitutions:
   # disabled. google-startup-scripts.service is only enabled with multi-user.target.
   '_IMAGE_NAME': ''
   '_IMAGE_PROJECT': ''
+  '_VM_SERVICE_ACCOUNT': ''
   # Add user-data in the metadata to test if it is disabled.
   '_METADATA_FILE': 'startup-script=data/echo_startupscript.sh,user-data=data/cloud-init-config.yaml'
   '_CLEANUP': 'true'
@@ -88,6 +89,8 @@ options:
   # Require the project's regional log bucket. Fail the build instead of
   # falling back to the legacy bucket outside the project.
   defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
+  env:
+  - 'VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT}'
   pool:
-    name: 'projects/confidential-space-images-dev/locations/us-west1/workerPools/cs-image-test-vpc'
+    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-test-vpc'
 

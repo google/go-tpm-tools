@@ -19,6 +19,8 @@ substitutions:
   '_WSD_CONTAINER_IMAGE_REF': 'us-docker.pkg.dev/confidential-space-images-dev/key-protection-module-images/key-protection-module:48d5ea8'
   '_POLLING_INTERVAL': '10'
   '_ITA_API_KEY': 'fake-key'
+  '_BUILD_SERVICE_ACCOUNT': ''
+  '_VM_SERVICE_ACCOUNT': ''
 
 
 steps:
@@ -109,13 +111,14 @@ steps:
   - 'OUTPUT_IMAGE_FAMILY=${_OUTPUT_IMAGE_FAMILY}'
   - 'BUCKET_NAME=$_BUCKET_NAME'
   - 'BASE_IMAGE_PROJECT=$_BASE_IMAGE_PROJECT'
+  - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
 
     base_image=$(cat /workspace/base_image.txt)
     echo "building the debug image: ${OUTPUT_IMAGE_NAME} with the base image: ${base_image}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=launcher/image/cloudbuild.yaml \
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/cloudbuild.yaml \
     --region us-west1 \
     --substitutions \
     _BASE_IMAGE=${base_image},\
@@ -124,7 +127,8 @@ steps:
     _OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME},\
     _IMAGE_ENV=debug,\
     _CS_LICENSE=projects/confidential-space-images/global/licenses/confidential-space-debug,\
-    _BUCKET_NAME=${BUCKET_NAME}
+    _BUCKET_NAME=${BUCKET_NAME},\
+    _VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-default}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -136,13 +140,14 @@ steps:
   - 'BUCKET_NAME=$_BUCKET_NAME'
   - 'SHORT_SHA=${SHORT_SHA}'
   - 'BASE_IMAGE_PROJECT=$_BASE_IMAGE_PROJECT'
+  - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
 
     base_image=$(cat /workspace/base_image.txt)
     echo "building the hardened image: ${OUTPUT_IMAGE_NAME} with the base image: ${base_image}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=launcher/image/cloudbuild.yaml \
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/cloudbuild.yaml \
     --region us-west1 \
     --substitutions \
     _BASE_IMAGE=${base_image},\
@@ -151,7 +156,8 @@ steps:
     _OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME},\
     _IMAGE_ENV=hardened,\
     _CS_LICENSE=projects/confidential-space-images/global/licenses/confidential-space,\
-    _BUCKET_NAME=${BUCKET_NAME}
+    _BUCKET_NAME=${BUCKET_NAME},\
+    _VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-default}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -164,13 +170,14 @@ steps:
   - 'BUCKET_NAME=$_BUCKET_NAME'
   - 'BASE_IMAGE_PROJECT=$_BC_BASE_IMAGE_PROJECT' 
   - 'WSD_CONTAINER_IMAGE_REF=$_WSD_CONTAINER_IMAGE_REF'
+  - 'PROJECT_ID=$PROJECT_ID'
 
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
 
     echo "building the debug image with BC customizer with the base image: ${_BC_DEBUG_IMAGE}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
     --region us-west1 \
     --substitutions \
     _BASE_IMAGE=${_BC_DEBUG_IMAGE},\
@@ -194,13 +201,14 @@ steps:
   - 'BUCKET_NAME=$_BUCKET_NAME'
   - 'BASE_IMAGE_PROJECT=$_BC_BASE_IMAGE_PROJECT'
   - 'WSD_CONTAINER_IMAGE_REF=$_WSD_CONTAINER_IMAGE_REF'
+  - 'PROJECT_ID=$PROJECT_ID'
 
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
 
     echo "building the hardened image with BC customizer with the base image: ${_BC_BASE_IMAGE}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
     --region us-west1 \
     --substitutions \
     _BASE_IMAGE=${_BC_BASE_IMAGE},\
@@ -282,8 +290,8 @@ steps:
 
     cd launcher/image/test
     echo "running debug image tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_debug_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_debug_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -297,8 +305,8 @@ steps:
 
     cd launcher/image/test
     echo "running real GCA connection test on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_real_gca_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_real_gca_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -312,8 +320,8 @@ steps:
 
     cd launcher/image/test
     echo "running real ITA connection test on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_real_ita_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_ITA_API_KEY=${_ITA_API_KEY}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_real_ita_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_ITA_API_KEY=${_ITA_API_KEY},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 
@@ -328,8 +336,8 @@ steps:
 
     cd launcher/image/test
     echo "running debug image tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_debug_cloudbuild.yaml --region us-west1 \
-      --substitutions _CC=TDX,_IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_debug_cloudbuild.yaml --region us-west1 \
+      --substitutions _CC=TDX,_IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -343,8 +351,8 @@ steps:
 
     cd launcher/image/test
     echo "running hardened image tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_hardened_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_hardened_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -358,8 +366,8 @@ steps:
 
     cd launcher/image/test
     echo "running hardened image tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_hardened_cloudbuild.yaml --region us-west1 \
-      --substitutions _CC=TDX,_IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_hardened_cloudbuild.yaml --region us-west1 \
+      --substitutions _CC=TDX,_IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 
@@ -373,8 +381,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running hardened image ingress network tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -387,8 +395,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running debug image ingress network tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 
@@ -402,8 +410,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running hardened image container signature tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_SIGNATURE_REPO=us-docker.pkg.dev/confidential-space-images-dev/cs-cosign-tests/hardened-$BUILD_ID
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_SIGNATURE_REPO=us-docker.pkg.dev/${PROJECT_ID}/cs-cosign-tests/hardened-$BUILD_ID,_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -416,8 +424,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running debug image container signature tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_SIGNATURE_REPO=us-docker.pkg.dev/confidential-space-images-dev/cs-cosign-tests/debug-$BUILD_ID
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_SIGNATURE_REPO=us-docker.pkg.dev/${PROJECT_ID}/cs-cosign-tests/debug-$BUILD_ID,_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -430,8 +438,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running memory monitoring tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_memory_monitoring.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_memory_monitoring.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -444,8 +452,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running health monitoring tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_health_monitoring.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_health_monitoring.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -458,8 +466,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running ODA and signed container tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_oda_with_signed_container.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_oda_with_signed_container.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 
@@ -475,8 +483,8 @@ steps:
 
     cd launcher/image/test
     echo "running gpu driver installation image tests on ${OUTPUT_IMAGE_PREFIX}-hardened-${OUTPUT_IMAGE_SUFFIX}"
-    gcloud builds submit --config=test_gpu_driver_installation_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_PREFIX}-hardened-${OUTPUT_IMAGE_SUFFIX},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --config=test_gpu_driver_installation_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_PREFIX}-hardened-${OUTPUT_IMAGE_SUFFIX},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -489,8 +497,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running privileged tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --polling-interval=$_POLLING_INTERVAL --config=test_privileged.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_privileged.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -503,8 +511,8 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running debug non-root container tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --config=test_nonroot_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --config=test_nonroot_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -517,29 +525,63 @@ steps:
     #!/usr/bin/env bash
     cd launcher/image/test
     echo "running hardened non-root container tests on ${OUTPUT_IMAGE_NAME}"
-    gcloud builds submit --config=test_nonroot_cloudbuild.yaml --region us-west1 \
-      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID}
+    bash /workspace/launcher/submit_build.sh --config=test_nonroot_cloudbuild.yaml --region us-west1 \
+      --substitutions _IMAGE_NAME=${OUTPUT_IMAGE_NAME},_IMAGE_PROJECT=${PROJECT_ID},_VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT:-}
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
   id: ExportHardenedImage
   waitFor: ['HardenedImageBuild']
-  entrypoint: 'gcloud'
-  args: ['compute', 'images', 'export',
-         '--destination-uri=gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}.tar.gz',
-         '--image=${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}',
-         '--project=${PROJECT_ID}',
-         '--zone=us-west1-a']
+  env:
+  - 'OUTPUT_IMAGE_NAME=${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}'
+  - 'BUCKET_NAME=$_BUCKET_NAME'
+  - 'PROJECT_ID=$PROJECT_ID'
+  script: |
+    #!/usr/bin/env bash
+    set -exuo pipefail
+    EXTRA_ARGS=()
+    if [ -n "${_BUILD_SERVICE_ACCOUNT:-}" ]; then
+      EXTRA_ARGS+=(
+        "--cloudbuild-service-account=${_BUILD_SERVICE_ACCOUNT}"
+        "--log-location=gs://${BUCKET_NAME}/export-logs"
+      )
+    fi
+    if [ -n "${_VM_SERVICE_ACCOUNT:-}" ]; then
+      EXTRA_ARGS+=("--compute-service-account=${_VM_SERVICE_ACCOUNT}")
+    fi
+    gcloud compute images export \
+      --destination-uri="gs://${PROJECT_ID}_raw-images/${OUTPUT_IMAGE_NAME}.tar.gz" \
+      --image="${OUTPUT_IMAGE_NAME}" \
+      --project="${PROJECT_ID}" \
+      --zone=us-west1-a \
+      ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
 - name: 'gcr.io/cloud-builders/gcloud'
   id: ExportDebugImage
   waitFor: ['DebugImageBuild']
-  entrypoint: 'gcloud'
-  args: ['compute', 'images', 'export',
-          '--destination-uri=gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}.tar.gz',
-          '--image=${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}',
-          '--project=${PROJECT_ID}',
-          '--zone=us-west1-a']
+  env:
+  - 'OUTPUT_IMAGE_NAME=${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}'
+  - 'BUCKET_NAME=$_BUCKET_NAME'
+  - 'PROJECT_ID=$PROJECT_ID'
+  script: |
+    #!/usr/bin/env bash
+    set -exuo pipefail
+    EXTRA_ARGS=()
+    if [ -n "${_BUILD_SERVICE_ACCOUNT:-}" ]; then
+      EXTRA_ARGS+=(
+        "--cloudbuild-service-account=${_BUILD_SERVICE_ACCOUNT}"
+        "--log-location=gs://${BUCKET_NAME}/export-logs"
+      )
+    fi
+    if [ -n "${_VM_SERVICE_ACCOUNT:-}" ]; then
+      EXTRA_ARGS+=("--compute-service-account=${_VM_SERVICE_ACCOUNT}")
+    fi
+    gcloud compute images export \
+      --destination-uri="gs://${PROJECT_ID}_raw-images/${OUTPUT_IMAGE_NAME}.tar.gz" \
+      --image="${OUTPUT_IMAGE_NAME}" \
+      --project="${PROJECT_ID}" \
+      --zone=us-west1-a \
+      ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
 - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
   id: MeasureHardenedImage
@@ -569,6 +611,6 @@ options:
   # falling back to the legacy bucket outside the project.
   defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
   pool:
-    name: 'projects/confidential-space-images-dev/locations/us-west1/workerPools/cs-image-build-vpc'
+    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-build-vpc'
   env:
   - 'CLOUDSDK_CONFIG=/tmp/gcloud'

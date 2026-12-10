@@ -6,6 +6,7 @@ substitutions:
   '_IMAGE_ENV': ''
   '_BUCKET_NAME': ''
   '_CS_LICENSE': ''
+  '_VM_SERVICE_ACCOUNT': 'default'
 
 steps:
   - name: 'gcr.io/cos-cloud/cos-customizer'
@@ -35,6 +36,7 @@ steps:
            '-licenses=projects/confidential-space-images/global/licenses/ek-certificate-license',
            '-zone=us-west1-a',
            '-machine-type=n2d-standard-2',
+           '-service-account=${_VM_SERVICE_ACCOUNT}',
            '-project=${PROJECT_ID}']
 
 timeout: '3000s'
@@ -45,4 +47,4 @@ options:
   # falling back to the legacy bucket outside the project.
   defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
   pool:
-    name: 'projects/confidential-space-images-dev/locations/us-west1/workerPools/cs-image-test-vpc'
+    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-test-vpc'
