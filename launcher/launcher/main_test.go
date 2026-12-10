@@ -4,9 +4,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm-tools/launcher"
 	"github.com/google/go-tpm-tools/launcher/internal/experiments"
+	"github.com/google/go-tpm-tools/launcher/internal/logging"
 	"github.com/google/go-tpm-tools/launcher/spec"
 )
 
@@ -130,6 +132,106 @@ func TestGetExitCode(t *testing.T) {
 				t.Errorf("got %d, wanted %d", rc, tc.expectedReturnCode)
 			}
 		})
+	}
+}
+
+func TestFinishRun_ShutdownOverridesRestartPolicy(t *testing.T) {
+	testCases := []struct {
+		name          string
+		restartPolicy spec.RestartPolicy
+		err           error
+		want          int
+	}{
+		{
+			name:          "hardened_always_nil_error",
+			restartPolicy: spec.Always,
+			want:          poweroffNowRC,
+		},
+		{
+			name:          "hardened_always_workload_error",
+			restartPolicy: spec.Always,
+			err:           &launcher.WorkloadError{ReturnCode: 143},
+			want:          poweroffNowRC,
+		},
+		{
+			name:          "hardened_onfailure_workload_error",
+			restartPolicy: spec.OnFailure,
+			err:           &launcher.WorkloadError{ReturnCode: 143},
+			want:          poweroffNowRC,
+		},
+		{
+			name:          "hardened_never_retryable_error",
+			restartPolicy: spec.Never,
+			err:           &launcher.RetryableError{Err: errors.New("start failed")},
+			want:          poweroffNowRC,
+		},
+		{
+			name:          "hardened_always_tpm_open_error",
+			restartPolicy: spec.Always,
+			err:           &launcher.TPMOpenError{Err: errors.New("tpm busy")},
+			want:          poweroffNowRC,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			shutdown := make(chan struct{})
+			close(shutdown)
+			launchSpec := spec.LaunchSpec{
+				Hardened:      true,
+				RestartPolicy: tc.restartPolicy,
+			}
+
+			if got := finishRun(shutdown, launchSpec, logging.SimpleLogger(), time.Now(), tc.err); got != tc.want {
+				t.Errorf("finishRun() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinishRun_OpenShutdownFollowsNormalPolicy(t *testing.T) {
+	testCases := []struct {
+		name          string
+		restartPolicy spec.RestartPolicy
+		err           error
+		want          int
+	}{
+		{
+			name:          "always_normal_exit_reboots",
+			restartPolicy: spec.Always,
+			want:          rebootRC,
+		},
+		{
+			name:          "tpm_open_error_reboots",
+			restartPolicy: spec.Never,
+			err:           &launcher.TPMOpenError{Err: errors.New("tpm busy")},
+			want:          rebootRC,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			shutdown := make(chan struct{})
+			launchSpec := spec.LaunchSpec{
+				Hardened:      true,
+				RestartPolicy: tc.restartPolicy,
+			}
+
+			if got := finishRun(shutdown, launchSpec, logging.SimpleLogger(), time.Now(), tc.err); got != tc.want {
+				t.Errorf("finishRun() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinishRun_NilShutdownFollowsNormalPolicy(t *testing.T) {
+	launchSpec := spec.LaunchSpec{
+		Hardened:      true,
+		RestartPolicy: spec.Never,
+	}
+
+	if got := finishRun(nil, launchSpec, logging.SimpleLogger(), time.Now(), errors.New("startup failed")); got != failRC {
+		t.Errorf("finishRun() = %d, want %d", got, failRC)
 	}
 }
 

@@ -26,15 +26,17 @@ const (
 	successRC = 0 // workload successful (no reboot)
 	failRC    = 1 // workload or launcher internal failed (no reboot)
 	// panic() returns 2
-	rebootRC = 3 // reboot
-	holdRC   = 4 // hold
+	rebootRC      = 3 // reboot
+	holdRC        = 4 // hold
+	poweroffNowRC = 5 // immediate poweroff after host shutdown
 )
 
 var rcMessage = map[int]string{
-	successRC: "workload finished successfully, shutting down the VM",
-	failRC:    "workload or launcher error, shutting down the VM",
-	rebootRC:  "rebooting VM",
-	holdRC:    "VM remains running",
+	successRC:     "workload finished successfully, shutting down the VM",
+	failRC:        "workload or launcher error, shutting down the VM",
+	rebootRC:      "rebooting VM",
+	holdRC:        "VM remains running",
+	poweroffNowRC: "host shutdown requested, powering off the VM immediately",
 }
 
 // BuildCommit shows the commit when building the binary, set by -ldflags when building
@@ -161,18 +163,37 @@ func main() {
 			logger.Info(exitMessage, "exit_code", exitCode)
 		}
 	}()
-	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
+	var shutdown <-chan struct{}
+	if launchSpec.Hardened {
+		ch, stop, err := launcher.WatchPowerButton(logger)
+		if err != nil {
+			logger.Error(err.Error())
+		} else {
+			defer stop()
+			shutdown = ch
+		}
+	}
+	err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest, shutdown)
+	exitCode = finishRun(shutdown, launchSpec, logger, start, err)
+}
+
+func finishRun(shutdown <-chan struct{}, launchSpec spec.LaunchSpec, logger logging.Logger, start time.Time, err error) int {
+	if err != nil {
 		logger.Error(err.Error())
-		var tpmOpenErr *launcher.TPMOpenError
-		if errors.As(err, &tpmOpenErr) {
-			exitCode = rebootRC
-			return
-		}
-		var tpmInitErr *launcher.TPMInitError
-		if errors.As(err, &tpmInitErr) {
-			exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
-			return
-		}
+	}
+	select {
+	case <-shutdown:
+		logger.Info("launcher stopped by host power button")
+		return poweroffNowRC
+	default:
+	}
+	var tpmOpenErr *launcher.TPMOpenError
+	if errors.As(err, &tpmOpenErr) {
+		return rebootRC
+	}
+	var tpmInitErr *launcher.TPMInitError
+	if errors.As(err, &tpmInitErr) {
+		return getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
 	}
 
 	workloadDuration := time.Since(start)
@@ -181,7 +202,7 @@ func main() {
 		"workload_execution_sec", workloadDuration.Seconds(),
 	)
 
-	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+	return getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
 }
 
 func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) int {

@@ -54,7 +54,7 @@ type ContainerRunner struct {
 	logger           logging.Logger
 	deviceROTManager *device.ROTManager
 	serialConsole    *os.File
-	powerButton      *powerButtonListener // Populated only for a hardened image
+	shutdown         <-chan struct{}
 	cni              gocni.CNI
 }
 
@@ -113,6 +113,7 @@ type RunnerConfig struct {
 	LaunchSpec       spec.LaunchSpec
 	Logger           logging.Logger
 	SerialConsole    *os.File
+	Shutdown         <-chan struct{}
 }
 
 // NewRunner returns a runner.
@@ -227,14 +228,6 @@ func NewRunner(ctx context.Context, cfg *RunnerConfig) (*ContainerRunner, error)
 				len(containerSpec.Process.Args), len(launchSpec.Cmd))
 	}
 
-	var powerButton *powerButtonListener
-	if launchSpec.Hardened {
-		powerButton, err = newPowerButtonListener(logger)
-		if err != nil {
-			logger.Error(err.Error())
-		}
-	}
-
 	var cni gocni.CNI
 	if launchSpec.NonrootContainer {
 		if cni, err = newCNI(); err != nil {
@@ -249,7 +242,7 @@ func NewRunner(ctx context.Context, cfg *RunnerConfig) (*ContainerRunner, error)
 		logger:           logger,
 		deviceROTManager: cfg.DeviceROTManager,
 		serialConsole:    serialConsole,
-		powerButton:      powerButton,
+		shutdown:         cfg.Shutdown,
 		cni:              cni,
 	}, nil
 }
@@ -663,8 +656,6 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 	defer r.deleteTask(ctx, task)
 
-	r.enableGracefulShutdown(ctx, task)
-
 	// Opening ports.
 	// Workload-requested ports are in the image config, and the container IP address can be obtained after the CNI setup.
 	image, err := r.container.Image(ctx)
@@ -691,6 +682,12 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 		"setup_sec", setupDuration.Seconds(),
 	)
 
+	select {
+	case <-r.shutdown:
+		return nil
+	default:
+	}
+
 	exitStatusC, err := task.Wait(ctx)
 	if err != nil {
 		r.logger.Error(err.Error())
@@ -703,6 +700,11 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	if err := task.Start(ctx); err != nil {
 		return &RetryableError{err}
 	}
+
+	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
+	defer cancelShutdown()
+	r.enableGracefulShutdown(shutdownCtx, task)
+
 	status := <-exitStatusC
 	workloadDuration := time.Since(start)
 
@@ -742,24 +744,20 @@ type taskSignaler interface {
 }
 
 func (r *ContainerRunner) enableGracefulShutdown(ctx context.Context, task taskSignaler) {
-	// In a hardened image, the launcher monitors the power button to signal a shutdown.
 	if r.launchSpec.Hardened {
-		// May be nil if listener initialization failed, which is not critical and is logged at that time.
-		if r.powerButton != nil {
-			go func() {
-				err := r.powerButton.waitForShutdown()
-				// Upon an error, we do not send SIGTERM to the task.
-				if err != nil {
-					if !errors.Is(err, os.ErrClosed) {
-						r.logger.Error(err.Error())
-					}
-					return
-				}
-				if err = task.Kill(ctx, syscall.SIGTERM); err != nil {
+		if r.shutdown == nil {
+			return
+		}
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.shutdown:
+				if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
 					r.logger.Error(err.Error())
 				}
-			}()
-		}
+			}
+		}()
 		return
 	}
 
@@ -905,12 +903,6 @@ func getImageConfig(ctx context.Context, image containerd.Image) (v1.ImageConfig
 
 // Close the container runner
 func (r *ContainerRunner) Close(ctx context.Context) {
-	if r.powerButton != nil {
-		if err := r.powerButton.Close(); err != nil {
-			r.logger.Error("failed to close power button listener", "err", err.Error())
-		}
-	}
-
 	// close the agent
 	r.attestAgent.Close()
 

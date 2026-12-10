@@ -880,6 +880,7 @@ type fakeTask struct {
 	startFunc    func(ctx context.Context) error
 	waitFunc     func(ctx context.Context) (<-chan containerd.ExitStatus, error)
 	deleteFunc   func(ctx context.Context, opts ...containerd.ProcessDeleteOpts)
+	killFunc     func(ctx context.Context, sig syscall.Signal) error
 	ioFunc       func() cio.IO
 	startCalled  bool
 	deleteCalled bool
@@ -912,7 +913,10 @@ func (f *fakeTask) Delete(ctx context.Context, opts ...containerd.ProcessDeleteO
 	return containerd.NewExitStatus(0, time.Now(), nil), nil
 }
 
-func (f *fakeTask) Kill(_ context.Context, _ syscall.Signal, _ ...containerd.KillOpts) error {
+func (f *fakeTask) Kill(ctx context.Context, sig syscall.Signal, _ ...containerd.KillOpts) error {
+	if f.killFunc != nil {
+		return f.killFunc(ctx, sig)
+	}
 	return nil
 }
 
@@ -1659,24 +1663,80 @@ func TestRun_ExitStatusErrorDeletesTaskWithoutIOWait(t *testing.T) {
 	}
 }
 
-func TestRun_HardenedModeNilPowerButton(t *testing.T) {
-	runner := &ContainerRunner{
-		container:   &fakeContainer{},
-		attestAgent: &fakeAttestationAgent{},
-		launchSpec: spec.LaunchSpec{
-			DisableGcaRefresh: true,
-			LogRedirect:       spec.Nowhere,
-			Hardened:          true,
+func TestRun_HardenedModeNilShutdown(t *testing.T) {
+	task := &fakeTask{}
+	runner := newTaskTestRunner(task)
+	runner.launchSpec.Hardened = true
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("runner.Run() error = %v, want nil", err)
+	}
+	if !task.startCalled {
+		t.Errorf("task.Start() was not called")
+	}
+	if !task.deleteCalled {
+		t.Errorf("task.Delete() was not called")
+	}
+}
+
+func TestRun_ShutdownDuringTaskStartSendsSigtermAndWaitsForExit(t *testing.T) {
+	shutdown := make(chan struct{})
+	exitCh := make(chan containerd.ExitStatus, 1)
+	task := &fakeTask{
+		waitFunc: func(_ context.Context) (<-chan containerd.ExitStatus, error) {
+			return exitCh, nil
 		},
-		logger: logging.SimpleLogger(),
+		startFunc: func(_ context.Context) error {
+			close(shutdown)
+			return nil
+		},
+		// Run blocks on exitCh until this sends the status. That keeps t live for t.Errorf.
+		killFunc: func(killCtx context.Context, sig syscall.Signal) error {
+			if sig != syscall.SIGTERM {
+				t.Errorf("task.Kill() signal = %v, want %v", sig, syscall.SIGTERM)
+			}
+			if err := killCtx.Err(); err != nil {
+				t.Errorf("task.Kill() ctx.Err() = %v, want nil", err)
+			}
+			exitCh <- *containerd.NewExitStatus(143, time.Now(), nil)
+			return nil
+		},
 	}
 
-	if err := runner.Run(context.Background()); err != nil {
-		t.Fatalf("runner.Run() unexpected error = %v", err)
+	runner := newTaskTestRunner(task)
+	runner.launchSpec.Hardened = true
+	runner.shutdown = shutdown
+
+	err := runner.Run(t.Context())
+	var workloadErr *WorkloadError
+	if !errors.As(err, &workloadErr) || workloadErr.ReturnCode != 143 {
+		t.Errorf("runner.Run() error = %v, want *WorkloadError{143}", err)
 	}
 }
 
-func TestClose_WithoutPowerButton(t *testing.T) {
+func TestRun_ShutdownBeforeTaskStartSkipsStartAndDeletesTask(t *testing.T) {
+	shutdown := make(chan struct{})
+	task := &fakeTask{}
+	runner := newTaskTestRunner(task)
+	runner.launchSpec.Hardened = true
+	runner.shutdown = shutdown
+	runner.container.(*fakeContainer).newTaskFunc = func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+		close(shutdown)
+		return task, nil
+	}
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Errorf("runner.Run() error = %v, want nil", err)
+	}
+	if task.startCalled {
+		t.Errorf("task.Start() was called after shutdown, want skipped")
+	}
+	if !task.deleteCalled {
+		t.Errorf("task.Delete() was not called")
+	}
+}
+
+func TestClose(t *testing.T) {
 	cont := &fakeContainer{}
 	agent := &fakeAttestationAgent{}
 	runner := &ContainerRunner{
@@ -1692,38 +1752,6 @@ func TestClose_WithoutPowerButton(t *testing.T) {
 	}
 	if !cont.deleteCalled {
 		t.Errorf("expected container.Delete() to be called")
-	}
-}
-
-func TestClose_WithPowerButton(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "pb")
-	if err != nil {
-		t.Fatalf("failed to create temp file: %v", err)
-	}
-	pb := &powerButtonListener{
-		file:   f,
-		logger: logging.SimpleLogger(),
-	}
-
-	cont := &fakeContainer{}
-	agent := &fakeAttestationAgent{}
-	runner := &ContainerRunner{
-		container:   cont,
-		attestAgent: agent,
-		powerButton: pb,
-		logger:      logging.SimpleLogger(),
-	}
-
-	runner.Close(context.Background())
-
-	if !agent.closeCalled {
-		t.Errorf("expected attestAgent.Close() to be called")
-	}
-	if !cont.deleteCalled {
-		t.Errorf("expected container.Delete() to be called")
-	}
-	if err := f.Close(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("expected powerButton file to be closed, got error: %v", err)
 	}
 }
 
@@ -1753,41 +1781,6 @@ func (f *fakeSignaler) Kill(_ context.Context, sig syscall.Signal, _ ...containe
 	return nil
 }
 
-func TestEnableGracefulShutdown_DispatchesSigtermOnPowerEvent(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
-	signaler := &fakeSignaler{
-		sig: make(chan syscall.Signal, 1),
-	}
-
-	runner := &ContainerRunner{
-		launchSpec: spec.LaunchSpec{Hardened: true},
-		powerButton: &powerButtonListener{
-			file:   pr,
-			logger: logging.SimpleLogger(),
-		},
-		logger: logging.SimpleLogger(),
-	}
-
-	runner.enableGracefulShutdown(t.Context(), signaler)
-
-	// Send power button press event (64-bit EV_KEY, KEY_POWER, value=1)
-	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
-		t.Fatalf("failed to write power event: %v", err)
-	}
-
-	select {
-	case sig := <-signaler.sig:
-		if sig != syscall.SIGTERM {
-			t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for signaler.Kill(SIGTERM) to be called")
-	}
-}
-
 func TestEnableGracefulShutdown_DebugModeContextCancelExits(t *testing.T) {
 	signaler := &fakeSignaler{
 		sig: make(chan syscall.Signal, 1),
@@ -1809,20 +1802,6 @@ func TestEnableGracefulShutdown_DebugModeContextCancelExits(t *testing.T) {
 		t.Fatalf("signaler.Kill() called unexpectedly on cancel with signal = %v", sig)
 	default:
 	}
-}
-
-func TestEnableGracefulShutdown_NilPowerButtonDoesNotPanic(t *testing.T) {
-	signaler := &fakeSignaler{
-		sig: make(chan syscall.Signal, 1),
-	}
-	runner := &ContainerRunner{
-		launchSpec:  spec.LaunchSpec{Hardened: true},
-		powerButton: nil,
-		logger:      logging.SimpleLogger(),
-	}
-
-	// Should safely no-op without panicking
-	runner.enableGracefulShutdown(t.Context(), signaler)
 }
 
 func TestBuildPortRules(t *testing.T) {
