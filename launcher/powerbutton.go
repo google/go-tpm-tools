@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -31,12 +33,8 @@ const (
 	keyPower2 = 356 // 0x164
 )
 
-// findPowerButton attempts to find the /dev/input/eventX file for the power button.
+// findPowerButtonIn attempts to find the /dev/input/eventX file for the power button.
 // It prioritizes searching udev data files for the 'power-switch' tag, and falls back to /proc/bus/input/devices.
-func (p *powerButtonListener) findPowerButton() (string, error) {
-	return findPowerButtonIn(udevDir, procDevicesPath, p.logger)
-}
-
 func findPowerButtonIn(udevPath, procPath string, logger logging.Logger) (string, error) {
 	// 1. Search files named c13:* (c = char device, 13 = input subsystem major number) in /run/udev/data/
 	path, err := searchUdevFiles(udevPath, udevInputDevicePattern, logger)
@@ -168,40 +166,56 @@ func searchProcDevices(devicesPath string, logger logging.Logger) (string, error
 	return eventPath, nil
 }
 
-type powerButtonListener struct {
-	devPath string
-	logger  logging.Logger
-	file    io.ReadCloser
-}
-
-func newPowerButtonListener(logger logging.Logger) (*powerButtonListener, error) {
-	p := &powerButtonListener{logger: logger}
-	path, err := p.findPowerButton()
+// WatchPowerButton opens the Linux power-button input device and returns a
+// channel that closes when a power-button press is read. Callers must call
+// the returned stop function to close the device and release resources.
+func WatchPowerButton(logger logging.Logger) (shutdown <-chan struct{}, stop func(), err error) {
+	path, err := findPowerButtonIn(udevDir, procDevicesPath, logger)
 	if err != nil {
-		return nil, fmt.Errorf("finding power button failed: %w", err)
+		return nil, nil, fmt.Errorf("finding power button failed: %w", err)
 	}
-	p.devPath = path
-
-	file, err := os.Open(p.devPath)
+	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("opening event file failed: %w", err)
+		return nil, nil, fmt.Errorf("opening event file failed: %w", err)
 	}
-	p.file = file
-	return p, nil
+	shutdown, stop = watchPowerButton(file, logger)
+	return shutdown, stop, nil
 }
 
-func (p *powerButtonListener) Close() error {
-	if p.file != nil {
-		return p.file.Close()
+func watchPowerButton(dev io.ReadCloser, logger logging.Logger) (<-chan struct{}, func()) {
+	shutdown := make(chan struct{})
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	var closeOnce sync.Once
+	closeDev := func() {
+		closeOnce.Do(func() {
+			if err := dev.Close(); err != nil {
+				logger.Error("failed to close power button device", "err", err.Error())
+			}
+		})
 	}
-	return nil
+	go func() {
+		defer close(done)
+		defer closeDev()
+		err := waitForPowerButton(ctx, dev)
+		if err == nil {
+			close(shutdown)
+			return
+		}
+		// A read error after cancellation comes from stop closing the device.
+		if ctx.Err() == nil {
+			logger.Error(err.Error())
+		}
+	}()
+	stop := func() {
+		cancel()
+		closeDev()
+		<-done
+	}
+	return shutdown, stop
 }
 
-func (p *powerButtonListener) waitForShutdown() error {
-	if p.file == nil {
-		return fmt.Errorf("power button device is not open")
-	}
-
+func waitForPowerButton(ctx context.Context, dev io.Reader) error {
 	buf := make([]byte, 24)
 	var nrRead int
 	var evType, evCode uint16
@@ -209,13 +223,13 @@ func (p *powerButtonListener) waitForShutdown() error {
 
 	b := backoff.NewExponentialBackOff()
 	b.MaxElapsedTime = 5 * time.Minute
-	retries := backoff.WithMaxRetries(b, 5)
+	retries := backoff.WithContext(backoff.WithMaxRetries(b, 5), ctx)
 
 	for {
 		retries.Reset()
 		err := backoff.Retry(func() error {
 			var readErr error
-			nrRead, readErr = p.file.Read(buf)
+			nrRead, readErr = dev.Read(buf)
 			return readErr
 		}, retries)
 		if err != nil {
