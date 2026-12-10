@@ -6,6 +6,7 @@
 substitutions:
   '_IMAGE_NAME': ''
   '_IMAGE_PROJECT': ''
+  '_VM_SERVICE_ACCOUNT': ''
   '_CLEANUP': 'true'
   '_IMAGE_REPO': 'us-west1-docker.pkg.dev/confidential-space-images-dev/cs-integ-test-images'
   '_WORKLOAD_IMAGE': '${_IMAGE_REPO}/nonroot-container:latest'
@@ -73,5 +74,7 @@ options:
   # Require the project's regional log bucket. Fail the build instead of
   # falling back to the legacy bucket outside the project.
   defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
+  env:
+  - 'VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT}'
   pool:
-    name: 'projects/confidential-space-images-dev/locations/us-west1/workerPools/cs-image-build-vpc'
+    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-build-vpc'

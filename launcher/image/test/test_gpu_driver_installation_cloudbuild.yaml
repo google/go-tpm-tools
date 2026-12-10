@@ -1,6 +1,7 @@
 substitutions:
   '_IMAGE_NAME': ''
   '_IMAGE_PROJECT': ''
+  '_VM_SERVICE_ACCOUNT': ''
   '_CLEANUP': 'true'
   '_VM_NAME_PREFIX': 'cs-gpu-test'
   '_ZONE': 'us-west1-a'
@@ -137,3 +138,5 @@ options:
   # Require the project's regional log bucket. Fail the build instead of
   # falling back to the legacy bucket outside the project.
   defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
+  env:
+  - 'VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT}'
