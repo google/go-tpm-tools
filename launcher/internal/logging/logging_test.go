@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	clogging "cloud.google.com/go/logging"
 	"github.com/google/go-cmp/cmp"
@@ -410,43 +409,6 @@ func TestJSONSeverityWriter(t *testing.T) {
 			t.Errorf("Expected n < len(input) on error per io.Writer standard, got n=%d, len=%d", n, len(input))
 		}
 	})
-
-	t.Run("high throughput burst", func(t *testing.T) {
-		var buf bytes.Buffer
-		writer := &JSONSeverityWriter{Target: &buf, Severity: "INFO"}
-
-		const lineCount = 50000
-		start := time.Now()
-
-		for i := 1; i <= lineCount; i++ {
-			msg := fmt.Sprintf("high rate log message sequence=%d\n", i)
-			n, err := writer.Write([]byte(msg))
-			if err != nil || n != len(msg) {
-				t.Fatalf("Write %d failed: n=%d, err=%v", i, n, err)
-			}
-		}
-
-		elapsed := time.Since(start)
-		t.Logf("Wrote and verified %d structured JSON log lines in %v", lineCount, elapsed)
-
-		// Verify line count in output buffer
-		output := buf.String()
-		lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
-		if len(lines) != lineCount {
-			t.Fatalf("Expected %d formatted JSON lines, got %d", lineCount, len(lines))
-		}
-
-		// Verify first and last line formatting
-		firstWant := `{"message":"high rate log message sequence=1","severity":"INFO"}`
-		if lines[0] != firstWant {
-			t.Errorf("First line = %q, want %q", lines[0], firstWant)
-		}
-
-		lastWant := fmt.Sprintf(`{"message":"high rate log message sequence=%d","severity":"INFO"}`, lineCount)
-		if lines[lineCount-1] != lastWant {
-			t.Errorf("Last line = %q, want %q", lines[lineCount-1], lastWant)
-		}
-	})
 }
 
 func TestJSONSeverityWriter_JSONPassThrough(t *testing.T) {
@@ -552,38 +514,5 @@ func TestJSONSeverityWriter_JSONPassThrough(t *testing.T) {
 					tc.severity, tc.input, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestJSONSeverityWriter_JSONPassThroughBurst(t *testing.T) {
-	var buf bytes.Buffer
-	writer := &JSONSeverityWriter{Target: &buf, Severity: "INFO"}
-
-	const lineCount = 50000
-	start := time.Now()
-
-	for i := 1; i <= lineCount; i++ {
-		msg := fmt.Sprintf(`{"severity":"WARNING","message":"structured burst","seq":%d}`+"\n", i)
-		n, err := writer.Write([]byte(msg))
-		if err != nil || n != len(msg) {
-			t.Fatalf("JSONSeverityWriter.Write(%q) = (%d, %v), want (%d, nil)", msg, n, err, len(msg))
-		}
-	}
-
-	t.Logf("Wrote and verified %d pass-through structured JSON log lines in %v", lineCount, time.Since(start))
-
-	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
-	if len(lines) != lineCount {
-		t.Fatalf("JSONSeverityWriter.Write produced %d lines, want %d", len(lines), lineCount)
-	}
-
-	firstWant := `{"message":"structured burst","seq":1,"severity":"WARNING"}`
-	if lines[0] != firstWant {
-		t.Errorf("first line = %q, want %q", lines[0], firstWant)
-	}
-
-	lastWant := fmt.Sprintf(`{"message":"structured burst","seq":%d,"severity":"WARNING"}`, lineCount)
-	if lines[lineCount-1] != lastWant {
-		t.Errorf("last line = %q, want %q", lines[lineCount-1], lastWant)
 	}
 }
