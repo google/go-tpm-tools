@@ -21,27 +21,36 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func TestTokenWithGCEAK(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
+func setupTokenTestEnv(t *testing.T, algo tpm2.Algorithm) (io.ReadWriteCloser, *util.MockAttestationServer) {
+	t.Helper()
 	test.SkipForRealTPM(t)
 
-	var template = map[string]tpm2.Public{
-		"rsa": GCEAKTemplateRSA(),
-		"ecc": GCEAKTemplateECC(),
+	rwc := test.GetTPM(t)
+	t.Cleanup(func() { client.CheckedClose(t, rwc) })
+	provisionGCEAK(t, rwc, algo)
+
+	mockMDSServer, err := util.NewMetadataServer(util.Instance{
+		ProjectID:     "test-project",
+		ProjectNumber: "1922337278274",
+		Zone:          "us-central-1a",
+		InstanceID:    "12345678",
+		InstanceName:  "default",
+	})
+	if err != nil {
+		t.Fatalf("util.NewMetadataServer() failed: %v", err)
 	}
-	for algo, pub := range template {
-		gceAkTemplate, err := pub.Encode()
-		if err != nil {
-			t.Fatalf("failed to encode GCE AK template for %s: %v", algo, err)
-		}
-		if err := setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate); err != nil {
-			t.Fatalf("failed to set GCE AK cert template for %s: %v", algo, err)
-		}
-		defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-		defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
+	t.Cleanup(mockMDSServer.Stop)
+
+	mockAttestationServer, err := util.NewMockAttestationServer()
+	if err != nil {
+		t.Fatalf("util.NewMockAttestationServer() failed: %v", err)
 	}
+	t.Cleanup(mockAttestationServer.Stop)
+
+	return rwc, mockAttestationServer
+}
+
+func TestTokenWithGCEAK(t *testing.T) {
 	tests := []struct {
 		name string
 		algo tpm2.Algorithm
@@ -53,18 +62,7 @@ func TestTokenWithGCEAK(t *testing.T) {
 	}
 	for _, op := range tests {
 		t.Run(op.name, func(t *testing.T) {
-			var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-			mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-			if err != nil {
-				t.Error(err)
-			}
-			defer mockMdsServer.Stop()
-
-			mockAttestationServer, err := util.NewMockAttestationServer()
-			if err != nil {
-				t.Error(err)
-			}
-			defer mockAttestationServer.Stop()
+			rwc, mockAttestationServer := setupTokenTestEnv(t, op.algo)
 
 			mockCloudLoggingServerAddress, err := newMockCloudLoggingServer()
 			if err != nil {
@@ -111,39 +109,7 @@ func TestTokenWithGCEAK(t *testing.T) {
 }
 
 func TestCopiedCustomEventLogFile(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
-
-	algo := "rsa"
-	var template = map[string]tpm2.Public{
-		"rsa": GCEAKTemplateRSA(),
-		"ecc": GCEAKTemplateECC(),
-	}
-	gceAkTemplate, err := template[algo].Encode()
-	if err != nil {
-		t.Fatalf("failed to encode GCEAKTemplateRSA: %v", err)
-	}
-	err = setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate)
-	if err != nil {
-		t.Error(err)
-	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
-
-	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockMdsServer.Stop()
-
-	mockAttestationServer, err := util.NewMockAttestationServer()
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockAttestationServer.Stop()
+	rwc, mockAttestationServer := setupTokenTestEnv(t, tpm2.AlgRSA)
 
 	opts := tokenOptions{
 		KeyAlgo:          tpm2.AlgRSA,
@@ -181,61 +147,58 @@ func TestParseTokenFlagsReadsEventLogFile(t *testing.T) {
 	}
 }
 
-// Need to call tpm2.NVUndefinespace twice on the handle with authHandle tpm2.HandlePlatform.
-// e.g defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(client.GceAKTemplateNVIndexRSA))
-// defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(client.GceAKCertNVIndexRSA))
-func setGCEAKCertTemplate(tb testing.TB, rwc io.ReadWriteCloser, algo string, akTemplate []byte) error {
-	var err error
-	// Write AK template to NV memory
-	if err := tpm2.NVDefineSpace(rwc, tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]),
-		"", "", nil,
-		tpm2.AttrPPWrite|tpm2.AttrPPRead|tpm2.AttrWriteDefine|tpm2.AttrOwnerRead|tpm2.AttrAuthRead|tpm2.AttrPlatformCreate|tpm2.AttrNoDA,
-		uint16(len(akTemplate))); err != nil {
-		tb.Fatalf("NVDefineSpace failed: %v", err)
-	}
-	err = tpm2.NVWrite(rwc, tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]), "", akTemplate, 0)
-	if err != nil {
-		tb.Fatalf("failed to write NVIndex: %v", err)
+func provisionGCEAK(t *testing.T, rwc io.ReadWriter, algo tpm2.Algorithm) {
+	t.Helper()
+
+	var (
+		pub         tpm2.Public
+		templateIdx tpmutil.Handle
+		certIdx     tpmutil.Handle
+		getAK       func(io.ReadWriter) (*client.Key, error)
+	)
+	switch algo {
+	case tpm2.AlgRSA:
+		pub = GCEAKTemplateRSA()
+		templateIdx = tpmutil.Handle(client.GceAKTemplateNVIndexRSA)
+		certIdx = tpmutil.Handle(client.GceAKCertNVIndexRSA)
+		getAK = client.GceAttestationKeyRSA
+	case tpm2.AlgECC:
+		pub = GCEAKTemplateECC()
+		templateIdx = tpmutil.Handle(client.GceAKTemplateNVIndexECC)
+		certIdx = tpmutil.Handle(client.GceAKCertNVIndexECC)
+		getAK = client.GceAttestationKeyECC
+	default:
+		t.Fatalf("Unsupported GCE AK algorithm: %v", algo)
 	}
 
-	// create self-signed AK cert
-	getAttestationKeyFunc := getAttestationKey[algo]
-	attestKey, err := getAttestationKeyFunc(rwc)
+	akTemplate, err := pub.Encode()
 	if err != nil {
-		tb.Fatalf("Unable to create key: %v", err)
+		t.Fatalf("pub.Encode() for %v failed: %v", algo, err)
+	}
+	nvAttrs := tpm2.AttrPPWrite | tpm2.AttrPPRead | tpm2.AttrWriteDefine |
+		tpm2.AttrOwnerRead | tpm2.AttrAuthRead | tpm2.AttrPlatformCreate | tpm2.AttrNoDA
+	if err := tpm2.NVDefineSpace(rwc, tpm2.HandlePlatform, templateIdx, "", "", nil, nvAttrs, uint16(len(akTemplate))); err != nil {
+		t.Fatalf("tpm2.NVDefineSpace(%#x) failed: %v", templateIdx, err)
+	}
+	if err := tpm2.NVWrite(rwc, tpm2.HandlePlatform, templateIdx, "", akTemplate, 0); err != nil {
+		t.Fatalf("tpm2.NVWrite(%#x) failed: %v", templateIdx, err)
+	}
+
+	attestKey, err := getAK(rwc)
+	if err != nil {
+		t.Fatalf("Creating GCE AK for %v failed: %v", algo, err)
 	}
 	defer attestKey.Close()
-	akCert := test.GetTestCertForKey(tb, attestKey.PublicKey())
-	if err = attestKey.SetCert(akCert); err != nil {
-		tb.Errorf("SetCert() returned error: %v", err)
-	}
+	akCert := test.GetTestCertForKey(t, attestKey.PublicKey())
 
-	// write test AK cert.
-	// size need to be less than 1024 (MAX_NV_BUFFER_SIZE). If not, split before write.
+	// Certificate must fit in a single MAX_NV_BUFFER_SIZE (1024-byte) write.
 	certASN1 := akCert.Raw
-	// write to gceAK slot in NV memory
-	if err := tpm2.NVDefineSpace(rwc, tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]),
-		"", "", nil,
-		tpm2.AttrPPWrite|tpm2.AttrPPRead|tpm2.AttrWriteDefine|tpm2.AttrOwnerRead|tpm2.AttrAuthRead|tpm2.AttrPlatformCreate|tpm2.AttrNoDA,
-		uint16(len(certASN1))); err != nil {
-		tb.Fatalf("NVDefineSpace failed: %v", err)
+	if err := tpm2.NVDefineSpace(rwc, tpm2.HandlePlatform, certIdx, "", "", nil, nvAttrs, uint16(len(certASN1))); err != nil {
+		t.Fatalf("tpm2.NVDefineSpace(%#x) failed: %v", certIdx, err)
 	}
-	err = tpm2.NVWrite(rwc, tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]), "", certASN1, 0)
-	if err != nil {
-		tb.Fatalf("failed to write NVIndex: %v", err)
+	if err := tpm2.NVWrite(rwc, tpm2.HandlePlatform, certIdx, "", certASN1, 0); err != nil {
+		t.Fatalf("tpm2.NVWrite(%#x) failed: %v", certIdx, err)
 	}
-
-	return nil
-}
-
-var getCertIndex = map[string]uint32{
-	"rsa": client.GceAKCertNVIndexRSA,
-	"ecc": client.GceAKCertNVIndexECC,
-}
-
-var getAttestationKey = map[string]func(rw io.ReadWriter) (*client.Key, error){
-	"rsa": client.GceAttestationKeyRSA,
-	"ecc": client.GceAttestationKeyECC,
 }
 
 func TestTokenCmdInvalidAlgo(t *testing.T) {
@@ -246,38 +209,7 @@ func TestTokenCmdInvalidAlgo(t *testing.T) {
 }
 
 func TestTokenCmdOutputPath(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
-
-	algo := "rsa"
-	var template = map[string]tpm2.Public{
-		"rsa": GCEAKTemplateRSA(),
-	}
-	gceAkTemplate, err := template[algo].Encode()
-	if err != nil {
-		t.Fatalf("failed to encode GCEAKTemplateRSA: %v", err)
-	}
-	err = setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate)
-	if err != nil {
-		t.Error(err)
-	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
-
-	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockMdsServer.Stop()
-
-	mockAttestationServer, err := util.NewMockAttestationServer()
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockAttestationServer.Stop()
+	rwc, mockAttestationServer := setupTokenTestEnv(t, tpm2.AlgRSA)
 
 	outPath := filepath.Join(t.TempDir(), "token.txt")
 	root := newGotpmCmd(testTPM(rwc), testHTTPClient(mockAttestationServer.Server.Client()))
