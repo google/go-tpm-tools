@@ -35,7 +35,7 @@ func (l *fieldsLogger) Error(msg string, args ...any) { l.Log(clogging.Error, ms
 func (l *fieldsLogger) Close()                        {}
 
 func TestLogAttestClients(t *testing.T) {
-	var fakeClient verifier.Client = fake.NewClient(nil)
+	fakeClient := fake.NewClient(nil)
 
 	testCases := []struct {
 		name       string
