@@ -102,6 +102,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	if err != nil {
 		return err
 	}
+	logAttestClients(logger, launchSpec, attestClients)
 	var verifierClient verifier.Client
 	if launchSpec.ITAConfig.ITARegion != "" && !launchSpec.FakeVerifierEnabled {
 		verifierClient = attestClients.ITA
@@ -291,6 +292,21 @@ func createAttestClients(ctx context.Context, launchSpec spec.LaunchSpec, logger
 	}
 	attestClients.GCA = gcaClient
 	return attestClients, nil
+}
+
+// AttestClientsLogMessage is the message of the log entry that records which
+// attestation verifiers are configured on the VM.
+const AttestClientsLogMessage = "attestation verifiers configured"
+
+// logAttestClients writes one structured log entry at startup that says which
+// verifiers (GCA, ITA) the TEE server can use. The ITA API key is never logged.
+func logAttestClients(logger logging.Logger, launchSpec spec.LaunchSpec, clients teeserver.AttestClients) {
+	logger.Info(AttestClientsLogMessage,
+		"gca_enabled", clients.GCA != nil,
+		"ita_enabled", clients.ITA != nil,
+		"ita_region", launchSpec.ITAConfig.ITARegion,
+		"fake_verifier", launchSpec.FakeVerifierEnabled,
+	)
 }
 
 func listenUnixSocket(socketPath string) (net.Listener, error) {
