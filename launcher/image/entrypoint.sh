@@ -1,6 +1,42 @@
 #!/bin/bash
 
+disable_cloud_init() {
+  # Defense-in-depth alongside kernel cmdline cloud-init=disabled:
+  # mark cloud-init disabled, mask all cloud-init systemd units, and
+  # neutralize cloud-init binaries so they cannot be invoked directly.
+  mkdir -p /etc/cloud
+  touch /etc/cloud/cloud-init.disabled
+
+  local unit
+  for unit in \
+    cloud-init-local.service \
+    cloud-init.service \
+    cloud-init-network.service \
+    cloud-init-main.service \
+    cloud-config.service \
+    cloud-final.service \
+    cloud-init.target \
+    cloud-config.target \
+    cloud-init-hotplugd.service \
+    cloud-init-hotplugd.socket; do
+    ln -sf /dev/null "/etc/systemd/system/${unit}"
+  done
+
+  local bin
+  for bin in \
+    /usr/bin/cloud-init \
+    /usr/bin/cloud-id \
+    /usr/bin/cloud-init-per \
+    /usr/share/cloud/rerun-cloudinit.sh; do
+    if [[ -e "${bin}" ]]; then
+      mount --bind /dev/null "${bin}"
+    fi
+  done
+}
+
 main() {
+  disable_cloud_init
+
   # Copy service files.
   cp /usr/share/oem/confidential_space/container-runner.service /etc/systemd/system/container-runner.service
   # Setup CNI config

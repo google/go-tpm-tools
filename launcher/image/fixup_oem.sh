@@ -23,7 +23,6 @@ main() {
   # Convert grub.cfg's kernel command line into what GRUB passes to the kernel.
   local converted_cmdlines
   converted_cmdlines=$(grep -i '^\s*linux' /mnt/disks/efi/efi/boot/grub.cfg | \
-    sed -e "s|'ds=nocloud;s=/usr/share/oem/'|ds=nocloud;s=/usr/share/oem/|g" | \
     sed -e 's|\\"|"|g' | \
     sed -e 's|dm-mod.create="|"dm-mod.create=|g' | \
     sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')

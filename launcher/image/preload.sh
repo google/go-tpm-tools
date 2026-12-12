@@ -38,10 +38,6 @@ append_cmdline() {
   umount /mnt/disks/efi
 }
 
-set_default_boot_target() {
-  append_cmdline "systemd.unit=$1"
-}
-
 disable_unit() {
   append_cmdline "systemd.mask=$1"
 }
@@ -51,9 +47,31 @@ enable_unit() {
 }
 
 configure_entrypoint() {
-  cp "$1" ${OEM_PATH}/user-data
-  touch ${OEM_PATH}/meta-data
-  append_cmdline "'ds=nocloud;s=${OEM_PATH}/'"
+  cp "$1" "${OEM_PATH}/entrypoint.sh"
+  chmod +x "${OEM_PATH}/entrypoint.sh"
+  # Run entrypoint.sh via systemd-run-generator instead of cloud-init.
+  # Keep the system running after kernel-command-line.service completes.
+  append_cmdline "systemd.run=${OEM_PATH}/entrypoint.sh"
+  append_cmdline "systemd.run_success_action=none"
+  append_cmdline "systemd.run_failure_action=none"
+}
+
+disable_cloud_init() {
+  # Disable cloud-init-generator (ds-identify) and all cloud-init systemd units
+  # via ConditionKernelCommandLine=!cloud-init=disabled.
+  append_cmdline "cloud-init=disabled"
+}
+
+disable_cloud_init_systemd_units() {
+  disable_unit "cloud-init-local.service"
+  disable_unit "cloud-init.service"
+  disable_unit "cloud-config.service"
+  disable_unit "cloud-final.service"
+  disable_unit "cloud-init.target"
+  disable_unit "cloud-config.target"
+  disable_unit "cloud-init-hotplugd.service"
+  disable_unit "cloud-init-hotplugd.socket"
+  disable_unit "var-lib-cloud.mount"
 }
 
 configure_necessary_systemd_units() {
@@ -89,14 +107,19 @@ configure_systemd_units_for_debug() {
   configure_cloud_logging
   configure_node_problem_detector
 
+  # systemd-run-generator redirects default.target to kernel-command-line.target;
+  # pull in multi-user.target so debug services (sshd, docker, guest agent) start.
+  enable_unit "multi-user.target"
+
+  disable_cloud_init_systemd_units
   disable_unit "konlet-startup.service"
 }
 configure_systemd_units_for_hardened() {
   configure_necessary_systemd_units
   configure_cloud_logging
   configure_node_problem_detector
-  # Make entrypoint (via cloud-init) the default unit.
-  set_default_boot_target "cloud-final.service"
+  # systemd-run-generator sets default.target to kernel-command-line.target,
+  # which runs entrypoint.sh without pulling in multi-user.target.
 
   disable_unit "var-lib-docker.mount"
   disable_unit "docker.service"
@@ -121,6 +144,8 @@ main() {
 
   # Install container launcher entrypoint.
   configure_entrypoint "entrypoint.sh"
+  # Disable cloud-init on kernel command line.
+  disable_cloud_init
   # Install experiment client.
   copy_experiment_client
   # Install container launcher.
