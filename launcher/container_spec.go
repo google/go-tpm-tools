@@ -104,7 +104,7 @@ func createOCISpecOpts(image containerd.Image, launchSpec spec.LaunchSpec, envs 
 		driverHostDir := gpu.InstallationHostDir
 		switch {
 		case launchSpec.Experiments.BcMode:
-			driverHostDir = gpu.BuiltInInstallation610_57_04HostDir
+			driverHostDir = gpu.BuiltInInstallation620_70_10HostDir
 		case launchSpec.Experiments.GB300CCMode:
 			dir, err := findGB300DriverDir()
 			if err != nil {
