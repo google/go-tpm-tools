@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
@@ -100,27 +101,29 @@ func TestWaitForReady(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			healthz, calls := scripted(tc.steps...)
-			logger := &testLogger{}
-			err := waitForReady(t.Context(), healthz, 200*time.Millisecond, time.Millisecond, logger)
-			if tc.wantErr == "" && tc.wantErrIs == nil {
-				if err != nil {
-					t.Errorf("waitForReady() = %v, want nil", err)
+			synctest.Test(t, func(t *testing.T) {
+				healthz, calls := scripted(tc.steps...)
+				logger := &testLogger{}
+				err := waitForReady(t.Context(), healthz, 200*time.Millisecond, time.Millisecond, logger)
+				if tc.wantErr == "" && tc.wantErrIs == nil {
+					if err != nil {
+						t.Errorf("waitForReady() = %v, want nil", err)
+					}
+				} else {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Errorf("waitForReady() = %v, want error containing %q", err, tc.wantErr)
+					}
+					if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+						t.Errorf("waitForReady() = %v, want error wrapping %v", err, tc.wantErrIs)
+					}
 				}
-			} else {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Errorf("waitForReady() = %v, want error containing %q", err, tc.wantErr)
+				if tc.wantCalls != 0 && *calls != tc.wantCalls {
+					t.Errorf("waitForReady() called GetHealthz %d times, want %d", *calls, tc.wantCalls)
 				}
-				if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
-					t.Errorf("waitForReady() = %v, want error wrapping %v", err, tc.wantErrIs)
+				if got := len(logger.warns) > 0; got != tc.wantWarned {
+					t.Errorf("waitForReady() logged a warning = %v, want %v", got, tc.wantWarned)
 				}
-			}
-			if tc.wantCalls != 0 && *calls != tc.wantCalls {
-				t.Errorf("waitForReady() called GetHealthz %d times, want %d", *calls, tc.wantCalls)
-			}
-			if got := len(logger.warns) > 0; got != tc.wantWarned {
-				t.Errorf("waitForReady() logged a warning = %v, want %v", got, tc.wantWarned)
-			}
+			})
 		})
 	}
 }
