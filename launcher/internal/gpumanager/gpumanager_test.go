@@ -159,6 +159,42 @@ func TestWaitForReadyOverSocket(t *testing.T) {
 	}
 }
 
+// rejectingListener closes the first reject connections that it accepts.
+type rejectingListener struct {
+	net.Listener
+	reject int
+}
+
+func (l *rejectingListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil || l.reject == 0 {
+			return conn, err
+		}
+		l.reject--
+		conn.Close()
+	}
+}
+
+// TestWaitForReadyCapsReconnectDelay fails the first 13 connections. Even with
+// a 10 ms initial delay, uncapped 1.6x gRPC backoff takes more than 5.9 seconds
+// at minimum jitter, which exceeds the 5 second timeout.
+func TestWaitForReadyCapsReconnectDelay(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "gpu-manager.sock")
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("net.Listen(%q) failed: %v", sock, err)
+	}
+	gs := grpc.NewServer()
+	gpumanagerpb.RegisterGpuManagerServiceServer(gs, fakeServer{})
+	t.Cleanup(gs.Stop)
+	go gs.Serve(&rejectingListener{Listener: lis, reject: 13})
+
+	if err := WaitForReady(t.Context(), sock, 5*time.Second, 10*time.Millisecond, &testLogger{}); err != nil {
+		t.Fatalf("WaitForReady() = %v, want nil", err)
+	}
+}
+
 func TestWaitForReadyContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
