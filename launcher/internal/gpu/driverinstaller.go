@@ -283,7 +283,7 @@ func launchNvidiaPersistencedProcess(logger logging.Logger) error {
 func NvidiaSmiOutputFunc(args ...string) NvidiaSmiCmdOutput {
 	var cmdPath string
 
-	builtInPath := fmt.Sprintf("%s/bin/nvidia-smi", BuiltInInstallation610_57_04HostDir)
+	builtInPath := fmt.Sprintf("%s/bin/nvidia-smi", BuiltInInstallation620_70_10HostDir)
 	if _, err := os.Stat(builtInPath); err == nil {
 		cmdPath = builtInPath
 	} else {

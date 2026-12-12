@@ -3,8 +3,8 @@ package gpu
 const (
 	// InstallationHostDir is the directory where gpu drivers will be installed on the host machine.
 	InstallationHostDir = "/var/lib/nvidia"
-	// BuiltInInstallation610_57_04HostDir is the pre-installed directory.
-	BuiltInInstallation610_57_04HostDir = "/opt/nvidia/610.57.04"
+	// BuiltInInstallation620_70_10HostDir is the pre-installed directory.
+	BuiltInInstallation620_70_10HostDir = "/opt/nvidia/620.70.10"
 	// BuiltInInstallationRootDir is the directory that holds pre-installed GPU
 	// drivers, one subdirectory per driver version (for example /opt/nvidia/620.06).
 	BuiltInInstallationRootDir = "/opt/nvidia"
