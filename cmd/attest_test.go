@@ -86,98 +86,53 @@ func makeOutputFile(tb testing.TB, output string) string {
 	return file.Name()
 }
 
-func TestFormatFlagPass(t *testing.T) {
+func TestFormatFlag(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	inputFile := makeOutputFile(t, "attestXYZQ")
-	outputFile := makeOutputFile(t, "attestout")
-	defer os.RemoveAll(inputFile)
-	defer os.RemoveAll(outputFile)
+	const nonceHex = "abcd"
+	nonceBytes, err := hex.DecodeString(nonceHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attestation, err := runAttest(t.Context(), rwc, attestOptions{
+		key:   attestKeyAK,
+		nonce: nonceBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
-		name           string
-		nonce          string
-		report         string
-		verifiedReport string
-		format         outputFormat
+		name         string
+		formatAttest outputFormat
+		formatDebug  string
+		wantErr      bool
 	}{
-		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto},
+		{name: "binarypb", formatAttest: outputFormatBinaryPB, formatDebug: "binarypb"},
+		{name: "textproto", formatAttest: outputFormatTextproto, formatDebug: "textproto"},
+		{name: "binarypb_as_textproto", formatAttest: outputFormatBinaryPB, formatDebug: "textproto", wantErr: true},
+		{name: "textproto_as_binarypb", formatAttest: outputFormatTextproto, formatDebug: "binarypb", wantErr: true},
+		{name: "unknown_debug_format", formatAttest: outputFormatTextproto, formatDebug: "xyz", wantErr: true},
 	}
-	for _, op := range tests {
-		t.Run(op.name, func(t *testing.T) {
-			nonceBytes, err := hex.DecodeString(op.nonce)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := formatAttestation(attestation, tc.formatAttest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
-			}
-			attestation, err := runAttest(context.Background(), rwc, opts)
-			if err != nil {
+			dir := t.TempDir()
+			report := filepath.Join(dir, "attest")
+			verifiedReport := filepath.Join(dir, "attestout")
+			if err := os.WriteFile(report, out, 0644); err != nil {
 				t.Fatal(err)
 			}
-			out, err := formatAttestation(attestation, op.format)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(op.report, out, 0644); err != nil {
-				t.Fatal(err)
-			}
-			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", string(op.format)}
-			if err := execute(debugArgs, nil); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-}
-
-func TestFormatFlagFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	inputFile := makeOutputFile(t, "attest")
-	outputFile := makeOutputFile(t, "attestout")
-	defer os.RemoveAll(inputFile)
-	defer os.RemoveAll(outputFile)
-	tests := []struct {
-		name           string
-		nonce          string
-		report         string
-		verifiedReport string
-		formatAttest   outputFormat
-		formatDebug    string
-	}{
-		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB, "textproto"},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "binarypb"},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "xyz"},
-	}
-	for _, op := range tests {
-		t.Run(op.name, func(t *testing.T) {
-
-			nonceBytes, err := hex.DecodeString(op.nonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
-			}
-			attestation, err := runAttest(context.Background(), rwc, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := formatAttestation(attestation, op.formatAttest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(op.report, out, 0644); err != nil {
-				t.Fatal(err)
-			}
-			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", op.formatDebug}
-			if err := execute(debugArgs, nil); err == nil {
-				t.Error("expected non-nil error")
+			debugArgs := []string{"verify", "debug", "--nonce", nonceHex, "--input", report, "--output", verifiedReport, "--format", tc.formatDebug}
+			err = execute(debugArgs, nil)
+			if tc.wantErr && err == nil {
+				t.Errorf("execute(%q) = nil, want error", debugArgs)
+			} else if !tc.wantErr && err != nil {
+				t.Errorf("execute(%q) = %v, want nil", debugArgs, err)
 			}
 		})
 	}

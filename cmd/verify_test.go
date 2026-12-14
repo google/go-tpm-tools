@@ -21,42 +21,32 @@ import (
 	"github.com/google/go-tpm/tpmutil"
 )
 
-func TestVerifyNoncePass(t *testing.T) {
+func TestVerifyNonce(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
-	file1 := makeOutputFile(t, "attest")
-	file2 := makeOutputFile(t, "verify")
-	defer os.RemoveAll(file1)
-	defer os.RemoveAll(file2)
-
-	attestArgs := []string{"attest", "--nonce", "1234", "--key", "AK", "--tee-nonce", "", "--output", file1, "--tee-technology", ""}
+	dir := t.TempDir()
+	attestFile := filepath.Join(dir, "attest")
+	attestArgs := []string{"attest", "--nonce", "1234", "--key", "AK", "--tee-nonce", "", "--output", attestFile, "--tee-technology", ""}
 	if err := execute(attestArgs, rwc); err != nil {
 		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
 	}
 
-	if err := execute([]string{"verify", "debug", "--nonce", "1234", "--input", file1, "--output", file2}, nil); err != nil {
-		t.Error(err)
-	}
-}
+	t.Run("matching_nonce", func(t *testing.T) {
+		verifyFile := filepath.Join(t.TempDir(), "verify")
+		args := []string{"verify", "debug", "--nonce", "1234", "--input", attestFile, "--output", verifyFile}
+		if err := execute(args, nil); err != nil {
+			t.Errorf("execute(%q) = %v, want nil", args, err)
+		}
+	})
 
-func TestVerifyNonceFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	file1 := makeOutputFile(t, "attest")
-	file2 := makeOutputFile(t, "verify")
-	defer os.RemoveAll(file1)
-	defer os.RemoveAll(file2)
-
-	attestArgs := []string{"attest", "--nonce", "1234", "--output", file1}
-	if err := execute(attestArgs, rwc); err != nil {
-		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
-	}
-
-	if err := execute([]string{"verify", "debug", "--nonce", "4321", "--input", file1, "--output", file2}, nil); err == nil {
-		t.Error("expected non-nil error")
-	}
+	t.Run("mismatched_nonce", func(t *testing.T) {
+		verifyFile := filepath.Join(t.TempDir(), "verify")
+		args := []string{"verify", "debug", "--nonce", "4321", "--input", attestFile, "--output", verifyFile}
+		if err := execute(args, nil); err == nil {
+			t.Errorf("execute(%q) = nil, want error", args)
+		}
+	})
 }
 
 func TestVerifyWithGCEAK(t *testing.T) {
