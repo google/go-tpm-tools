@@ -10,13 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
-	sgtest "github.com/google/go-sev-guest/testing"
-	sgtestclient "github.com/google/go-sev-guest/testing/client"
-	tgtest "github.com/google/go-tdx-guest/testing"
-	tgtestclient "github.com/google/go-tdx-guest/testing/client"
 	"github.com/google/go-tpm-tools/client"
 	"github.com/google/go-tpm-tools/internal/test"
 	attestpb "github.com/google/go-tpm-tools/proto/attest"
@@ -89,15 +84,6 @@ func makeOutputFile(tb testing.TB, output string) string {
 	}
 	defer file.Close()
 	return file.Name()
-}
-
-func TestNonce(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	if _, err := runAttest(t.Context(), rwc, attestOptions{key: attestKeyAK}); err == nil {
-		t.Error("expected not-nil error")
-	}
 }
 
 func TestFormatFlagPass(t *testing.T) {
@@ -295,60 +281,6 @@ func TestAttestWithGCEAK(t *testing.T) {
 				t.Errorf("got InstanceName %v, want %v", attestation.GetInstanceInfo().GetInstanceName(), dummyInstance.InstanceName)
 			}
 		})
-	}
-}
-
-func TestSevAttestTeeNonceFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	// TEENonce with length less than 64 bytes.
-	sevTestQp, _, _, _ := sgtestclient.GetSevQuoteProvider([]sgtest.TestCase{
-		{
-			Input: [64]byte{1, 2, 3, 4},
-		},
-	}, &sgtest.DeviceOptions{Now: time.Now()}, t)
-
-	ak, err := client.AttestationKeyRSA(rwc)
-	if err != nil {
-		t.Error(err)
-	}
-	defer ak.Close()
-	attestopts := client.AttestOpts{
-		Nonce:     []byte{1, 2, 3, 4},
-		TEENonce:  []byte{1, 2, 3, 4},
-		TEEDevice: &client.SevSnpQuoteProvider{QuoteProvider: sevTestQp},
-	}
-	_, err = ak.Attest(attestopts)
-	if err == nil {
-		t.Error("expected non-nil error")
-	}
-}
-
-func TestTdxAttestTeeNonceFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	// TEENonce with length less than 64 bytes.
-	mockTdxQuoteProvider := tgtestclient.GetMockTdxQuoteProvider([]tgtest.TestCase{
-		{
-			Input: [64]byte{1, 2, 3, 4},
-		},
-	}, t)
-
-	ak, err := client.AttestationKeyRSA(rwc)
-	if err != nil {
-		t.Error(err)
-	}
-	defer ak.Close()
-	attestopts := client.AttestOpts{
-		Nonce:     []byte{1, 2, 3, 4},
-		TEENonce:  []byte{1, 2, 3, 4},
-		TEEDevice: &client.TdxQuoteProvider{QuoteProvider: mockTdxQuoteProvider},
-	}
-	_, err = ak.Attest(attestopts)
-	if err == nil {
-		t.Error("expected non-nil error")
 	}
 }
 

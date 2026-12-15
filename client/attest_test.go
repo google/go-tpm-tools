@@ -218,6 +218,15 @@ func TestSevSnpQuoteProvider(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Short TEE nonce", func(t *testing.T) {
+		var att pb.Attestation
+		opts := AttestOpts{Nonce: someNonce, TEENonce: []byte{1, 2, 3, 4}}
+		const wantErr = "SEV-SNP device requires 64"
+		if err := provider.AddAttestation(&att, opts); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("AddAttestation(%v) = %v, want error containing %q", opts, err, wantErr)
+		}
+	})
 }
 
 func TestTdxDevice(t *testing.T) {
@@ -307,4 +316,13 @@ func TestTdxQuoteProvider(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Short TEE nonce", func(t *testing.T) {
+		var att pb.Attestation
+		opts := AttestOpts{Nonce: someNonce, TEENonce: []byte{1, 2, 3, 4}}
+		const wantErr = "Intel TDX device requires 64"
+		if err := provider.AddAttestation(&att, opts); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("AddAttestation(%v) = %v, want error containing %q", opts, err, wantErr)
+		}
+	})
 }
