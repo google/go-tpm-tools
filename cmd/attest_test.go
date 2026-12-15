@@ -81,6 +81,15 @@ func setGCEAKTemplate(tb testing.TB, rwc io.ReadWriteCloser, algo string, data [
 	return nil
 }
 
+func startFakeMetadataServer(t *testing.T, instance util.Instance) {
+	t.Helper()
+	server, err := util.NewMetadataServer(instance)
+	if err != nil {
+		t.Fatalf("util.NewMetadataServer() failed: %v", err)
+	}
+	t.Cleanup(server.Stop)
+}
+
 func makeOutputFile(tb testing.TB, output string) string {
 	tb.Helper()
 	file, err := os.CreateTemp("", output)
@@ -199,11 +208,7 @@ func TestFormatFlagFail(t *testing.T) {
 
 func TestMetadataPass(t *testing.T) {
 	var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mock, err := util.NewMetadataServer(dummyInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mock.Stop()
+	startFakeMetadataServer(t, dummyInstance)
 	instanceInfo, err := getInstanceInfoFromMetadata(context.Background())
 	if err != nil {
 		t.Error(err)
@@ -263,11 +268,7 @@ func TestAttestWithGCEAK(t *testing.T) {
 			defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[op.keyAlgo]))
 
 			var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-			mock, err := util.NewMetadataServer(dummyInstance)
-			if err != nil {
-				t.Error(err)
-			}
-			defer mock.Stop()
+			startFakeMetadataServer(t, dummyInstance)
 
 			nonceBytes, err := hex.DecodeString(op.nonce)
 			if err != nil {
