@@ -22,10 +22,9 @@ import (
 )
 
 func TestTokenWithGCEAK(t *testing.T) {
+	test.SkipForRealTPM(t)
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
 
 	var template = map[string]tpm2.Public{
 		"rsa": GCEAKTemplateRSA(),
@@ -111,10 +110,9 @@ func TestTokenWithGCEAK(t *testing.T) {
 }
 
 func TestCopiedCustomEventLogFile(t *testing.T) {
+	test.SkipForRealTPM(t)
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
 
 	algo := "rsa"
 	var template = map[string]tpm2.Public{
@@ -246,10 +244,9 @@ func TestTokenCmdInvalidAlgo(t *testing.T) {
 }
 
 func TestTokenCmdOutputPath(t *testing.T) {
+	test.SkipForRealTPM(t)
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
 
 	algo := "rsa"
 	var template = map[string]tpm2.Public{
