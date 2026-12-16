@@ -148,27 +148,8 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 	}
 	defer container.Delete(ctx, containerd.WithSnapshotCleanup)
 
-	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStdio))
-	if err != nil {
-		return fmt.Errorf("failed to create GPU driver installation task: %v", err)
-	}
-	defer task.Delete(ctx)
-
-	statusC, err := task.Wait(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to wait for GPU driver installation task: %v", err)
-	}
-
-	if err := task.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start GPU driver installation task: %v", err)
-	}
-
-	status := <-statusC
-	code, _, _ := status.Result()
-
-	if code != 0 {
-		di.logger.Error(fmt.Sprintf("GPU driver installation task ended and returned non-zero status code %d", code))
-		return fmt.Errorf("GPU driver installation task ended with non-zero status code %d", code)
+	if err := di.runInstaller(ctx, container); err != nil {
+		return err
 	}
 
 	cmds := [][]string{
@@ -203,6 +184,33 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 	}
 
 	di.logger.Info("GPU driver installation completed successfully")
+	return nil
+}
+
+// runInstaller runs the installer container until it exits.
+func (di *DriverInstaller) runInstaller(ctx context.Context, container containerd.Container) error {
+	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStdio))
+	if err != nil {
+		return fmt.Errorf("failed to create GPU driver installation task: %v", err)
+	}
+	defer task.Delete(ctx)
+
+	statusC, err := task.Wait(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to wait for GPU driver installation task: %v", err)
+	}
+
+	if err := task.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start GPU driver installation task: %v", err)
+	}
+
+	status := <-statusC
+	code, _, _ := status.Result()
+
+	if code != 0 {
+		di.logger.Error(fmt.Sprintf("GPU driver installation task ended and returned non-zero status code %d", code))
+		return fmt.Errorf("GPU driver installation task ended with non-zero status code %d", code)
+	}
 	return nil
 }
 
