@@ -2,13 +2,17 @@ package launcher
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -243,4 +247,41 @@ func (p *powerButtonListener) waitForShutdown() error {
 			return nil
 		}
 	}
+}
+
+// hostShutdown returns a channel that is closed when the host shuts down the VM.
+func hostShutdown(ctx context.Context, hardened bool, powerButton *powerButtonListener, logger logging.Logger) <-chan struct{} {
+	shutdown := make(chan struct{})
+
+	// In a hardened image, the launcher monitors the power button to detect a shutdown.
+	if hardened {
+		// May be nil if listener initialization failed, which is not critical and is logged at that time.
+		if powerButton != nil {
+			go func() {
+				if err := powerButton.waitForShutdown(); err != nil {
+					if !errors.Is(err, os.ErrClosed) {
+						logger.Error(err.Error())
+					}
+					return
+				}
+				close(shutdown)
+			}()
+		}
+		return shutdown
+	}
+
+	// In a debug image, logind sends SIGTERM to the launcher.
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGTERM)
+		defer signal.Stop(sig)
+
+		select {
+		case <-ctx.Done():
+		case s := <-sig:
+			logger.Info("received a signal", "sig", s)
+			close(shutdown)
+		}
+	}()
+	return shutdown
 }
