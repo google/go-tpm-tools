@@ -1826,37 +1826,69 @@ func TestWaitForExit_NoSignalOnTaskExit(t *testing.T) {
 	}
 }
 
-func TestRun_SignalsTaskOnlyAfterStart(t *testing.T) {
+func TestRun_SendsSigtermOnShutdownAfterTaskStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		shutdown := make(chan struct{})
 		exited := make(chan containerd.ExitStatus, 1)
+		var signals []syscall.Signal
 		task := &fakeTask{
 			waitFunc: func(context.Context) (<-chan containerd.ExitStatus, error) {
-				// Run waits for the task just before it starts the task.
-				// Let a goroutine that sends the signal too early run now.
-				synctest.Wait()
 				return exited, nil
 			},
-		}
-		var startedAtKill bool
-		task.killFunc = func(context.Context, syscall.Signal) error {
-			startedAtKill = task.startCalled
-			exited <- *containerd.NewExitStatus(0, time.Now(), nil)
-			return nil
+			// The host shuts down the VM when the task starts.
+			startFunc: func(context.Context) error {
+				close(shutdown)
+				return nil
+			},
+			killFunc: func(_ context.Context, sig syscall.Signal) error {
+				signals = append(signals, sig)
+				exited <- *containerd.NewExitStatus(0, time.Now(), nil)
+				return nil
+			},
 		}
 		runner := newTaskTestRunner(task)
-		// The host shut down the VM before Run creates the task.
-		shutdown := make(chan struct{})
-		close(shutdown)
 		runner.shutdown = shutdown
 
 		if err := runner.Run(t.Context()); err != nil {
 			t.Fatalf("runner.Run() unexpected error = %v", err)
 		}
 
-		if !startedAtKill {
-			t.Error("task.Kill() was called before task.Start()")
+		if diff := cmp.Diff([]syscall.Signal{syscall.SIGTERM}, signals); diff != "" {
+			t.Errorf("signals sent to the task mismatch (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestRun_DoesNotStartTaskAfterShutdown(t *testing.T) {
+	task := &fakeTask{}
+	runner := newTaskTestRunner(task)
+	shutdown := make(chan struct{})
+	close(shutdown)
+	runner.shutdown = shutdown
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("runner.Run() unexpected error = %v", err)
+	}
+
+	if task.startCalled {
+		t.Error("task.Start() was called, want not called")
+	}
+}
+
+func TestRun_DeletesTaskAfterShutdown(t *testing.T) {
+	task := &fakeTask{}
+	runner := newTaskTestRunner(task)
+	shutdown := make(chan struct{})
+	close(shutdown)
+	runner.shutdown = shutdown
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("runner.Run() unexpected error = %v", err)
+	}
+
+	if !task.deleteCalled {
+		t.Error("task.Delete() was not called")
+	}
 }
 
 func TestBuildPortRules(t *testing.T) {

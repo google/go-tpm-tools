@@ -602,6 +602,7 @@ func defaultRetryPolicy() *backoff.ExponentialBackOff {
 
 // Run the container
 // Container output will always be redirected to logger writer for now
+// Run returns nil and does not start the container if the host already shut down the VM.
 func (r *ContainerRunner) Run(ctx context.Context) error {
 	// Note start time for workload setup.
 	start := time.Now()
@@ -680,6 +681,13 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	r.logger.Info("Workload setup completed",
 		"setup_sec", setupDuration.Seconds(),
 	)
+
+	select {
+	case <-r.shutdown:
+		r.logger.Info("host shutdown before the workload started, not starting the workload")
+		return nil
+	default:
+	}
 
 	exitStatusC, err := task.Wait(ctx)
 	if err != nil {
