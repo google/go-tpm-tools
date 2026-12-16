@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"cos.googlesource.com/cos/tools.git/src/cmd/cos_gpu_installer/deviceinfo"
 	"github.com/containerd/containerd"
@@ -28,6 +29,8 @@ const (
 	// installerImageDigestRef includes InstallerDigest so that containerd
 	// rejects a different manifest before it downloads any layers.
 	installerImageDigestRef = InstallerImageRef + "@" + InstallerDigest
+	// cleanupTimeout is the time limit to delete the installer container or task.
+	cleanupTimeout = 10 * time.Second
 )
 
 // NvidiaSmiCmdOutput defines a function type for executing an NVIDIA SMI command
@@ -146,7 +149,7 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create GPU driver installer container: %v", err)
 	}
-	defer container.Delete(ctx, containerd.WithSnapshotCleanup)
+	defer di.deleteContainer(ctx, container)
 
 	if err := di.runInstaller(ctx, container); err != nil {
 		return err
@@ -193,7 +196,7 @@ func (di *DriverInstaller) runInstaller(ctx context.Context, container container
 	if err != nil {
 		return fmt.Errorf("failed to create GPU driver installation task: %v", err)
 	}
-	defer task.Delete(ctx)
+	defer di.deleteTask(ctx, task)
 
 	statusC, err := task.Wait(ctx)
 	if err != nil {
@@ -212,6 +215,25 @@ func (di *DriverInstaller) runInstaller(ctx context.Context, container container
 		return fmt.Errorf("GPU driver installation task ended with non-zero status code %d", code)
 	}
 	return nil
+}
+
+// deleteContainer deletes the installer container even if ctx is canceled.
+func (di *DriverInstaller) deleteContainer(ctx context.Context, container containerd.Container) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := container.Delete(cleanupCtx, containerd.WithSnapshotCleanup); err != nil {
+		di.logger.Error("failed to delete GPU driver installer container", "err", err.Error())
+	}
+}
+
+// deleteTask kills and deletes the installer task even if ctx is canceled.
+// The task can still run after ctx is canceled.
+func (di *DriverInstaller) deleteTask(ctx context.Context, task containerd.Task) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if _, err := task.Delete(cleanupCtx, containerd.WithProcessKill); err != nil {
+		di.logger.Error("failed to delete GPU driver installation task", "err", err.Error())
+	}
 }
 
 func verifyInstallerImageDigest(image containerd.Image, referenceDigest string) error {
