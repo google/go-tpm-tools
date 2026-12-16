@@ -208,7 +208,10 @@ func (di *DriverInstaller) runInstaller(ctx context.Context, container container
 	}
 
 	status := <-statusC
-	code, _, _ := status.Result()
+	code, _, err := status.Result()
+	if err != nil {
+		return fmt.Errorf("failed to get the exit status of the GPU driver installation task: %w", err)
+	}
 
 	if code != 0 {
 		di.logger.Error(fmt.Sprintf("GPU driver installation task ended and returned non-zero status code %d", code))

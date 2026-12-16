@@ -202,6 +202,18 @@ func TestRunInstaller_KillsTaskAfterCancel(t *testing.T) {
 	}
 }
 
+func TestRunInstaller_ReturnsWaitError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	task := newFakeTask(cancel)
+	di := &DriverInstaller{logger: logging.SimpleLogger()}
+
+	err := di.runInstaller(ctx, &fakeContainer{task: task})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("runInstaller() error = %v, want %v", err, context.Canceled)
+	}
+}
+
 func TestCheckGPUSupport(t *testing.T) {
 	tests := []struct {
 		name      string
