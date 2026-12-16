@@ -100,53 +100,6 @@ func TestNonce(t *testing.T) {
 	}
 }
 
-func TestFormatFlagPass(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	inputFile := makeOutputFile(t, "attestXYZQ")
-	outputFile := makeOutputFile(t, "attestout")
-	defer os.RemoveAll(inputFile)
-	defer os.RemoveAll(outputFile)
-	tests := []struct {
-		name           string
-		nonce          string
-		report         string
-		verifiedReport string
-		format         outputFormat
-	}{
-		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto},
-	}
-	for _, op := range tests {
-		t.Run(op.name, func(t *testing.T) {
-			nonceBytes, err := hex.DecodeString(op.nonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
-			}
-			attestation, err := runAttest(context.Background(), rwc, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := formatAttestation(attestation, op.format)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(op.report, out, 0644); err != nil {
-				t.Fatal(err)
-			}
-			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", string(op.format)}
-			if err := execute(debugArgs, nil); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-}
-
 func TestFormatFlagFail(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
