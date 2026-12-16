@@ -655,8 +655,6 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 	defer r.deleteTask(ctx, task)
 
-	r.enableGracefulShutdown(ctx, r.shutdown, task)
-
 	// Opening ports.
 	// Workload-requested ports are in the image config, and the container IP address can be obtained after the CNI setup.
 	image, err := r.container.Image(ctx)
@@ -695,7 +693,7 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	if err := task.Start(ctx); err != nil {
 		return &RetryableError{err}
 	}
-	status := <-exitStatusC
+	status := r.waitForExit(ctx, task, exitStatusC, r.shutdown)
 	workloadDuration := time.Since(start)
 
 	code, _, err := status.Result()
@@ -733,17 +731,18 @@ type taskSignaler interface {
 	Kill(ctx context.Context, sig syscall.Signal, opts ...containerd.KillOpts) error
 }
 
-// enableGracefulShutdown sends SIGTERM to the task when shutdown is closed.
-func (r *ContainerRunner) enableGracefulShutdown(ctx context.Context, shutdown <-chan struct{}, task taskSignaler) {
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-shutdown:
-			if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
-				r.logger.Error(err.Error())
-			}
-		}
-	}()
+// waitForExit returns the exit status of the task. If shutdown is closed first,
+// it sends SIGTERM to the task and keeps waiting.
+func (r *ContainerRunner) waitForExit(ctx context.Context, task taskSignaler, exited <-chan containerd.ExitStatus, shutdown <-chan struct{}) containerd.ExitStatus {
+	select {
+	case status := <-exited:
+		return status
+	case <-shutdown:
+	}
+	if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
+		r.logger.Error(err.Error())
+	}
+	return <-exited
 }
 
 // portProtocol parses an exposed-port key from the image config, e.g. "80/tcp".

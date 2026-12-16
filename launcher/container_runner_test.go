@@ -1762,57 +1762,99 @@ func TestGetImageConfig_NilContentStoreReturnsError(t *testing.T) {
 	}
 }
 
+// fakeSignaler is a task that exits with code 143 when it is signaled.
 type fakeSignaler struct {
-	sig chan syscall.Signal
+	exited  chan containerd.ExitStatus
+	killErr error
+	signals []syscall.Signal
 }
 
 func (f *fakeSignaler) Kill(_ context.Context, sig syscall.Signal, _ ...containerd.KillOpts) error {
-	f.sig <- sig
-	return nil
+	f.signals = append(f.signals, sig)
+	f.exited <- *containerd.NewExitStatus(143, time.Now(), nil)
+	return f.killErr
 }
 
-func TestEnableGracefulShutdown_SendsSigtermOnShutdown(t *testing.T) {
+func TestWaitForExit_SendsSigtermOnShutdown(t *testing.T) {
+	// The synctest bubble fails the test as a deadlock if waitForExit never signals the task.
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
-		}
+		task := &fakeSignaler{exited: make(chan containerd.ExitStatus, 1)}
 		runner := &ContainerRunner{logger: logging.SimpleLogger()}
 		shutdown := make(chan struct{})
-		close(shutdown)
-
-		runner.enableGracefulShutdown(t.Context(), shutdown, signaler)
+		done := make(chan struct{})
+		go func() {
+			runner.waitForExit(t.Context(), task, task.exited, shutdown)
+			close(done)
+		}()
+		// Let waitForExit block on the task exit before the host shuts down the VM.
 		synctest.Wait()
 
-		select {
-		case sig := <-signaler.sig:
-			if sig != syscall.SIGTERM {
-				t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
-			}
-		default:
-			t.Error("signaler.Kill() was not called, want SIGTERM")
+		close(shutdown)
+		<-done
+
+		if diff := cmp.Diff([]syscall.Signal{syscall.SIGTERM}, task.signals); diff != "" {
+			t.Errorf("signals sent to the task mismatch (-want +got):\n%s", diff)
 		}
 	})
 }
 
-func TestEnableGracefulShutdown_NoSigtermAfterContextCancel(t *testing.T) {
+func TestWaitForExit_WaitsForExitAfterKillError(t *testing.T) {
+	task := &fakeSignaler{
+		exited:  make(chan containerd.ExitStatus, 1),
+		killErr: errors.New("kill failed"),
+	}
+	runner := &ContainerRunner{logger: logging.SimpleLogger()}
+	shutdown := make(chan struct{})
+	close(shutdown)
+
+	status := runner.waitForExit(t.Context(), task, task.exited, shutdown)
+
+	if got := status.ExitCode(); got != 143 {
+		t.Errorf("waitForExit() exit code = %d, want 143", got)
+	}
+}
+
+func TestWaitForExit_NoSignalOnTaskExit(t *testing.T) {
+	task := &fakeSignaler{exited: make(chan containerd.ExitStatus, 1)}
+	task.exited <- *containerd.NewExitStatus(0, time.Now(), nil)
+	runner := &ContainerRunner{logger: logging.SimpleLogger()}
+
+	runner.waitForExit(t.Context(), task, task.exited, make(chan struct{}))
+
+	if len(task.signals) != 0 {
+		t.Errorf("signals sent to the task = %v, want none", task.signals)
+	}
+}
+
+func TestRun_SignalsTaskOnlyAfterStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
+		exited := make(chan containerd.ExitStatus, 1)
+		task := &fakeTask{
+			waitFunc: func(context.Context) (<-chan containerd.ExitStatus, error) {
+				// Run waits for the task just before it starts the task.
+				// Let a goroutine that sends the signal too early run now.
+				synctest.Wait()
+				return exited, nil
+			},
 		}
-		runner := &ContainerRunner{logger: logging.SimpleLogger()}
-		ctx, cancel := context.WithCancel(t.Context())
+		var startedAtKill bool
+		task.killFunc = func(context.Context, syscall.Signal) error {
+			startedAtKill = task.startCalled
+			exited <- *containerd.NewExitStatus(0, time.Now(), nil)
+			return nil
+		}
+		runner := newTaskTestRunner(task)
+		// The host shut down the VM before Run creates the task.
 		shutdown := make(chan struct{})
-		runner.enableGracefulShutdown(ctx, shutdown, signaler)
-
-		cancel()
-		synctest.Wait()
 		close(shutdown)
-		synctest.Wait()
+		runner.shutdown = shutdown
 
-		select {
-		case sig := <-signaler.sig:
-			t.Errorf("signaler.Kill() received signal = %v, want no signal", sig)
-		default:
+		if err := runner.Run(t.Context()); err != nil {
+			t.Fatalf("runner.Run() unexpected error = %v", err)
+		}
+
+		if !startedAtKill {
+			t.Error("task.Kill() was called before task.Start()")
 		}
 	})
 }
