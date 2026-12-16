@@ -10,6 +10,7 @@ import (
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -23,6 +24,9 @@ const (
 	DefaultPollInterval = 5 * time.Second
 
 	rpcTimeout = 10 * time.Second
+	// progressLogInterval is how long the wait stays quiet before the next
+	// completed poll logs progress.
+	progressLogInterval = 60 * time.Second
 )
 
 // Logger is the subset of the launcher logger used here.
@@ -58,18 +62,58 @@ func waitForReady(ctx context.Context, healthz healthzFunc, timeout, pollInterva
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Log arguments are all strings. The launcher logger encodes them with
+	// encoding/json. That package writes an error as {} and a time.Duration
+	// as a number of nanoseconds.
 	start := time.Now()
-	var lastErr error
+	lastLog := start // When the last log line was written.
+	var (
+		lastErr  error
+		seenOK   bool      // Whether any GetHealthz call has succeeded.
+		errSince time.Time // Start of the current run of failures, or zero.
+	)
 	lastState := gpumanagerpb.HealthState_HEALTH_STATE_UNSPECIFIED
 	for {
 		rpcCtx, rpcCancel := context.WithTimeout(ctx, rpcTimeout)
 		resp, err := healthz(rpcCtx)
 		rpcCancel()
 		lastErr = err
-		if err == nil {
+		now := time.Now()
+		elapsed := now.Sub(start).Round(time.Second).String()
+		if err != nil {
+			code := status.Code(err).String()
+			switch {
+			case ctx.Err() != nil:
+				// The wait is over. The error returned below reports err.
+			case errSince.IsZero():
+				errSince = now
+				// A failure before the first success is expected while
+				// gpu-manager starts. A failure after it is not.
+				log := logger.Info
+				if seenOK {
+					log = logger.Warn
+				}
+				log("gpu-manager GetHealthz failed; retrying", "code", code, "error", err.Error(), "elapsed", elapsed)
+				lastLog = time.Now()
+			case now.Sub(lastLog) >= progressLogInterval:
+				logger.Warn("still waiting for gpu-manager", "last_state", lastState.String(), "code", code, "error", err.Error(), "elapsed", elapsed, "unavailable_for", now.Sub(errSince).Round(time.Second).String())
+				lastLog = time.Now()
+			}
+		} else {
+			if !errSince.IsZero() {
+				msg := "connected to gpu-manager"
+				if seenOK {
+					msg = "reconnected to gpu-manager"
+				}
+				logger.Info(msg, "elapsed", elapsed, "unavailable_for", now.Sub(errSince).Round(time.Second).String())
+				lastLog = time.Now()
+				errSince = time.Time{}
+			}
+			seenOK = true
 			state := resp.GetHealthState()
 			if state != lastState {
-				logger.Info("gpu-manager health state changed", "state", state.String(), "elapsed", time.Since(start).Round(time.Second).String())
+				logger.Info("gpu-manager health state changed", "state", state.String(), "elapsed", elapsed)
+				lastLog = time.Now()
 				lastState = state
 			}
 			switch state {
@@ -83,6 +127,10 @@ func waitForReady(ctx context.Context, healthz healthzFunc, timeout, pollInterva
 				return fmt.Errorf("gpu-manager failed to enable BMSAI on the GPUs: %q", resp.GetErrorMessage())
 			}
 			// PENDING (or UNSPECIFIED from a misbehaving server): keep polling.
+			if ctx.Err() == nil && now.Sub(lastLog) >= progressLogInterval {
+				logger.Info("still waiting for gpu-manager", "state", state.String(), "elapsed", elapsed)
+				lastLog = time.Now()
+			}
 		}
 
 		select {
