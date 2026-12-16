@@ -189,6 +189,17 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	go func() { _ = teeServer.Serve() }()
 	defer teeServer.Shutdown(ctx)
 
+	var (
+		shutdown <-chan struct{}
+		stop     func()
+	)
+	if launchSpec.Hardened {
+		shutdown, stop = powerButtonShutdown(logger)
+	} else {
+		shutdown, stop = signalShutdown(logger)
+	}
+	defer stop()
+
 	r, err := NewRunner(ctx, &RunnerConfig{
 		ContainerdClient: containerdClient,
 		Image:            image,
@@ -197,6 +208,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		LaunchSpec:       launchSpec,
 		Logger:           logger,
 		SerialConsole:    serialConsole,
+		Shutdown:         shutdown,
 	})
 	if err != nil {
 		return err
