@@ -207,7 +207,7 @@ func TestWaitForShutdown_NilFileReturnsError(t *testing.T) {
 	}
 }
 
-// usePowerButton makes hostShutdown read the power button from file.
+// usePowerButton makes HostShutdown read the power button from file.
 func usePowerButton(t *testing.T, file io.ReadCloser) {
 	t.Helper()
 	orig := openPowerButton
@@ -223,7 +223,7 @@ func TestHostShutdown_HardenedClosesOnPowerButtonPress(t *testing.T) {
 	defer pw.Close()
 	usePowerButton(t, pr)
 
-	shutdown, stop := hostShutdown(true, logging.SimpleLogger())
+	shutdown, stop := HostShutdown(true, logging.SimpleLogger())
 	defer stop()
 
 	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
@@ -243,7 +243,7 @@ func TestHostShutdown_HardenedWithoutPowerButtonStaysOpen(t *testing.T) {
 		return nil, errors.New("no power button")
 	}
 
-	shutdown, stop := hostShutdown(true, logging.SimpleLogger())
+	shutdown, stop := HostShutdown(true, logging.SimpleLogger())
 	defer stop()
 
 	select {
@@ -261,7 +261,7 @@ func TestHostShutdown_HardenedStopClosesPowerButton(t *testing.T) {
 	defer pw.Close()
 	usePowerButton(t, pr)
 
-	_, stop := hostShutdown(true, logging.SimpleLogger())
+	_, stop := HostShutdown(true, logging.SimpleLogger())
 	stop()
 
 	if err := pr.Close(); !errors.Is(err, os.ErrClosed) {
@@ -270,11 +270,11 @@ func TestHostShutdown_HardenedStopClosesPowerButton(t *testing.T) {
 }
 
 func TestHostShutdown_DebugClosesOnSigterm(t *testing.T) {
-	shutdown, stop := hostShutdown(false, logging.SimpleLogger())
+	shutdown, stop := HostShutdown(false, logging.SimpleLogger())
 	defer stop()
 
-	// The signal does not end the test because hostShutdown handles SIGTERM before it returns.
-	// If hostShutdown does not handle SIGTERM yet, the signal ends the test binary.
+	// The signal does not end the test because HostShutdown handles SIGTERM before it returns.
+	// If HostShutdown does not handle SIGTERM yet, the signal ends the test binary.
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatalf("syscall.Kill(SIGTERM) error = %v", err)
 	}
@@ -286,7 +286,7 @@ func TestHostShutdown_DebugClosesOnSigterm(t *testing.T) {
 }
 
 func TestHostShutdown_DebugStopTwiceDoesNotPanic(_ *testing.T) {
-	_, stop := hostShutdown(false, logging.SimpleLogger())
+	_, stop := HostShutdown(false, logging.SimpleLogger())
 
 	stop()
 	stop()

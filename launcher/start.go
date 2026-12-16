@@ -46,14 +46,11 @@ var expectedTPMDAParams = TPMDAParams{
 }
 
 // StartLauncher orchestrates the client creation, image pulling, attestation agent setup,
-// and runs the ContainerRunner.
-func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger logging.Logger, serialConsole *os.File, pinnedClient *http.Client, googleClient *http.Client, prebuiltModulesDigest string) error {
+// and runs the ContainerRunner. The shutdown channel is closed when the host shuts down the VM.
+func StartLauncher(ctx context.Context, shutdown <-chan struct{}, launchSpec spec.LaunchSpec, logger logging.Logger, serialConsole *os.File, pinnedClient *http.Client, googleClient *http.Client, prebuiltModulesDigest string) error {
 	if pinnedClient == nil {
 		return errors.New("pinnedClient must be non-nil")
 	}
-
-	shutdown, stop := hostShutdown(launchSpec.Hardened, logger)
-	defer stop()
 
 	containerdClient, err := containerd.New(defaults.DefaultAddress)
 	if err != nil {

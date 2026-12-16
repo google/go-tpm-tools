@@ -253,9 +253,9 @@ func (p *powerButtonListener) waitForShutdown() error {
 // read the power button of the test machine.
 var openPowerButton = newPowerButtonListener
 
-// hostShutdown returns a channel that is closed when the host shuts down the VM.
-// The caller must call stop to release the resources that hostShutdown holds.
-func hostShutdown(hardened bool, logger logging.Logger) (shutdown <-chan struct{}, stop func()) {
+// HostShutdown returns a channel that is closed when the host shuts down the VM.
+// The caller must call stop to release the resources that HostShutdown holds.
+func HostShutdown(hardened bool, logger logging.Logger) (shutdown <-chan struct{}, stop func()) {
 	ch := make(chan struct{})
 
 	// In a hardened image, the launcher monitors the power button to detect a shutdown.
