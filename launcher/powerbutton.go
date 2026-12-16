@@ -273,6 +273,7 @@ func hostShutdown(hardened bool, logger logging.Logger) (shutdown <-chan struct{
 				}
 				return
 			}
+			logger.Info("power button pressed")
 			close(ch)
 		}()
 		return ch, sync.OnceFunc(func() {
