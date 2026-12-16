@@ -4,6 +4,7 @@ package rest
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
 
@@ -357,11 +358,16 @@ func convertCSRequestToREST(request verifier.VerifyAttestationRequest) (*ccpb.Ve
 		return nil, err
 	}
 
+	nvAtt, err := convertNvidiaAttestationToREST(request.NvidiaAttestation)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert NVIDIA attestation: %w", err)
+	}
+
 	csReq := &ccpb.VerifyConfidentialSpaceRequest{
 		Challenge:         verifyAttRequest.Challenge,
 		GcpCredentials:    verifyAttRequest.GcpCredentials,
 		SignedEntities:    verifyAttRequest.ConfidentialSpaceInfo.SignedEntities,
-		NvidiaAttestation: convertNvidiaAttestationToREST(request.NvidiaAttestation),
+		NvidiaAttestation: nvAtt,
 	}
 
 	if request.TDCCELAttestation != nil { // TDX Attestation.
@@ -399,11 +405,11 @@ func convertGpuInfoToREST(gpuQuote *attestationpb.GpuInfo) *ccpb.NvidiaAttestati
 	}
 }
 
-func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport) *ccpb.NvidiaAttestation {
+func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport) (*ccpb.NvidiaAttestation, error) {
 	if spt := nvAtt.GetSpt(); spt != nil {
 		gpuQuote := convertGpuInfoToREST(spt.GetGpuQuote())
 		if gpuQuote == nil {
-			return nil
+			return nil, errors.New("SPT attestation has nil GPU quote")
 		}
 		return &ccpb.NvidiaAttestation{
 			CcFeature: &ccpb.NvidiaAttestation_Spt{
@@ -411,17 +417,20 @@ func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport
 					GpuQuote: gpuQuote,
 				},
 			},
-		}
+		}, nil
 	}
 	if mpt := nvAtt.GetMpt(); mpt != nil {
-		gpuQuotes := make([]*ccpb.NvidiaAttestation_GpuInfo, 0, len(mpt.GetGpuQuotes()))
-		for _, q := range mpt.GetGpuQuotes() {
-			if converted := convertGpuInfoToREST(q); converted != nil {
-				gpuQuotes = append(gpuQuotes, converted)
-			}
+		rawQuotes := mpt.GetGpuQuotes()
+		if len(rawQuotes) == 0 {
+			return nil, errors.New("MPT attestation has no GPU quotes")
 		}
-		if len(gpuQuotes) == 0 {
-			return nil
+		gpuQuotes := make([]*ccpb.NvidiaAttestation_GpuInfo, 0, len(rawQuotes))
+		for i, q := range rawQuotes {
+			converted := convertGpuInfoToREST(q)
+			if converted == nil {
+				return nil, fmt.Errorf("MPT attestation has nil GPU quote at index %d", i)
+			}
+			gpuQuotes = append(gpuQuotes, converted)
 		}
 		return &ccpb.NvidiaAttestation{
 			CcFeature: &ccpb.NvidiaAttestation_Mpt{
@@ -429,9 +438,9 @@ func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport
 					GpuQuotes: gpuQuotes,
 				},
 			},
-		}
+		}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func convertGPUArchToREST(arch attestationpb.GpuArchitectureType) ccpb.NvidiaAttestation_GpuArchitectureType {

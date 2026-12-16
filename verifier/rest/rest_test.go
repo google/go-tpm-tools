@@ -445,9 +445,10 @@ func TestConvertTokenOptionsToREST(t *testing.T) {
 
 func TestConvertNvidiaAttestationToREST(t *testing.T) {
 	testcases := []struct {
-		name  string
-		nvAtt *attestationpb.NvidiaAttestationReport
-		want  *ccpb.NvidiaAttestation
+		name    string
+		nvAtt   *attestationpb.NvidiaAttestationReport
+		want    *ccpb.NvidiaAttestation
+		wantErr bool
 	}{
 		{
 			name:  "nil attestation",
@@ -489,6 +490,17 @@ func TestConvertNvidiaAttestationToREST(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name: "SPT attestation with nil GpuQuote",
+			nvAtt: &attestationpb.NvidiaAttestationReport{
+				CcFeature: &attestationpb.NvidiaAttestationReport_Spt{
+					Spt: &attestationpb.NvidiaAttestationReport_SinglePassthroughAttestation{
+						GpuQuote: nil,
+					},
+				},
+			},
+			wantErr: true,
 		},
 		{
 			name: "MPT attestation",
@@ -548,13 +560,30 @@ func TestConvertNvidiaAttestationToREST(t *testing.T) {
 					Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{},
 				},
 			},
-			want: nil,
+			wantErr: true,
+		},
+		{
+			name: "MPT attestation with nil GpuQuote",
+			nvAtt: &attestationpb.NvidiaAttestationReport{
+				CcFeature: &attestationpb.NvidiaAttestationReport_Mpt{
+					Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{
+						GpuQuotes: []*attestationpb.GpuInfo{
+							{Uuid: "test-uuid-0"},
+							nil,
+						},
+					},
+				},
+			},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := convertNvidiaAttestationToREST(tc.nvAtt)
+			got, err := convertNvidiaAttestationToREST(tc.nvAtt)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("convertNvidiaAttestationToREST(%v) error = %v, wantErr = %v", tc.nvAtt, err, tc.wantErr)
+			}
 			if !proto.Equal(got, tc.want) {
 				t.Errorf("convertNvidiaAttestationToREST(%v) = %v, want %v", tc.nvAtt, got, tc.want)
 			}
