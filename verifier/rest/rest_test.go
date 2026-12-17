@@ -445,9 +445,10 @@ func TestConvertTokenOptionsToREST(t *testing.T) {
 
 func TestConvertNvidiaAttestationToREST(t *testing.T) {
 	testcases := []struct {
-		name  string
-		nvAtt *attestationpb.NvidiaAttestationReport
-		want  *ccpb.NvidiaAttestation
+		name    string
+		nvAtt   *attestationpb.NvidiaAttestationReport
+		want    *ccpb.NvidiaAttestation
+		wantErr bool
 	}{
 		{
 			name:  "nil attestation",
@@ -491,30 +492,98 @@ func TestConvertNvidiaAttestationToREST(t *testing.T) {
 			},
 		},
 		{
+			name: "SPT attestation with nil GpuQuote",
+			nvAtt: &attestationpb.NvidiaAttestationReport{
+				CcFeature: &attestationpb.NvidiaAttestationReport_Spt{
+					Spt: &attestationpb.NvidiaAttestationReport_SinglePassthroughAttestation{
+						GpuQuote: nil,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "MPT attestation",
 			nvAtt: &attestationpb.NvidiaAttestationReport{
 				CcFeature: &attestationpb.NvidiaAttestationReport_Mpt{
 					Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{
 						GpuQuotes: []*attestationpb.GpuInfo{
 							{
-								Uuid:                        "test-uuid",
+								Uuid:                        "test-uuid-0",
 								DriverVersion:               "test-driver",
 								VbiosVersion:                "test-vbios",
-								GpuArchitectureType:         attestationpb.GpuArchitectureType_GPU_ARCHITECTURE_TYPE_HOPPER,
-								AttestationCertificateChain: []byte("test-cert-chain"),
-								AttestationReport:           []byte("test-report"),
+								GpuArchitectureType:         attestationpb.GpuArchitectureType_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+								AttestationCertificateChain: []byte("test-cert-chain-0"),
+								AttestationReport:           []byte("test-report-0"),
+							},
+							{
+								Uuid:                        "test-uuid-1",
+								DriverVersion:               "test-driver",
+								VbiosVersion:                "test-vbios",
+								GpuArchitectureType:         attestationpb.GpuArchitectureType_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+								AttestationCertificateChain: []byte("test-cert-chain-1"),
+								AttestationReport:           []byte("test-report-1"),
 							},
 						},
 					},
 				},
 			},
-			want: nil,
+			want: &ccpb.NvidiaAttestation{
+				CcFeature: &ccpb.NvidiaAttestation_Mpt{
+					Mpt: &ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{
+						GpuQuotes: []*ccpb.NvidiaAttestation_GpuInfo{
+							{
+								Uuid:                        "test-uuid-0",
+								DriverVersion:               "test-driver",
+								VbiosVersion:                "test-vbios",
+								GpuArchitectureType:         ccpb.NvidiaAttestation_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+								AttestationCertificateChain: []byte("test-cert-chain-0"),
+								AttestationReport:           []byte("test-report-0"),
+							},
+							{
+								Uuid:                        "test-uuid-1",
+								DriverVersion:               "test-driver",
+								VbiosVersion:                "test-vbios",
+								GpuArchitectureType:         ccpb.NvidiaAttestation_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+								AttestationCertificateChain: []byte("test-cert-chain-1"),
+								AttestationReport:           []byte("test-report-1"),
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "empty MPT attestation",
+			nvAtt: &attestationpb.NvidiaAttestationReport{
+				CcFeature: &attestationpb.NvidiaAttestationReport_Mpt{
+					Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "MPT attestation with nil GpuQuote",
+			nvAtt: &attestationpb.NvidiaAttestationReport{
+				CcFeature: &attestationpb.NvidiaAttestationReport_Mpt{
+					Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{
+						GpuQuotes: []*attestationpb.GpuInfo{
+							{Uuid: "test-uuid-0"},
+							nil,
+						},
+					},
+				},
+			},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := convertNvidiaAttestationToREST(tc.nvAtt)
+			got, err := convertNvidiaAttestationToREST(tc.nvAtt)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("convertNvidiaAttestationToREST(%v) error = %v, wantErr = %v", tc.nvAtt, err, tc.wantErr)
+			}
 			if !proto.Equal(got, tc.want) {
 				t.Errorf("convertNvidiaAttestationToREST(%v) = %v, want %v", tc.nvAtt, got, tc.want)
 			}
@@ -879,6 +948,87 @@ func TestConvertCSRequestToREST(t *testing.T) {
 				SignedEntities: []*ccpb.SignedEntity{{ContainerImageSignatures: []*ccpb.ContainerImageSignature{}}},
 			},
 		},
+		{
+			name: "TDCCEL Attestation + Nvidia MPT Attestation",
+			verifierReq: verifier.VerifyAttestationRequest{
+				TDCCELAttestation: &verifier.TDCCELAttestation{
+					TdQuote:           []byte("test td quote"),
+					CcelAcpiTable:     []byte("test CCEL table"),
+					CcelData:          []byte("test CCEL data"),
+					CanonicalEventLog: []byte("test CEL"),
+					AkCert:            []byte("test-ak-cert"),
+					IntermediateCerts: [][]byte{[]byte("chain-1"), []byte("chain-2")},
+				},
+				NvidiaAttestation: &attestationpb.NvidiaAttestationReport{
+					CcFeature: &attestationpb.NvidiaAttestationReport_Mpt{
+						Mpt: &attestationpb.NvidiaAttestationReport_MultiGpuSecurePassthroughAttestation{
+							GpuQuotes: []*attestationpb.GpuInfo{
+								{
+									Uuid:                        "test-b200-uuid-0",
+									DriverVersion:               "test-driver",
+									VbiosVersion:                "test-vbios",
+									GpuArchitectureType:         attestationpb.GpuArchitectureType_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+									AttestationCertificateChain: []byte("test-cert-chain-0"),
+									AttestationReport:           []byte("test-report-0"),
+								},
+								{
+									Uuid:                        "test-b200-uuid-1",
+									DriverVersion:               "test-driver",
+									VbiosVersion:                "test-vbios",
+									GpuArchitectureType:         attestationpb.GpuArchitectureType_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+									AttestationCertificateChain: []byte("test-cert-chain-1"),
+									AttestationReport:           []byte("test-report-1"),
+								},
+							},
+						},
+					},
+				},
+				GCEInstance: "projects/123/zones/us-central1-a/instances/456",
+			},
+			expectedReq: &ccpb.VerifyConfidentialSpaceRequest{
+				TeeAttestation: &ccpb.VerifyConfidentialSpaceRequest_TdCcel{
+					TdCcel: &ccpb.TdxCcelAttestation{
+						TdQuote:           []byte("test td quote"),
+						CcelAcpiTable:     []byte("test CCEL table"),
+						CcelData:          []byte("test CCEL data"),
+						CanonicalEventLog: []byte("test CEL"),
+					},
+				},
+				NvidiaAttestation: &ccpb.NvidiaAttestation{
+					CcFeature: &ccpb.NvidiaAttestation_Mpt{
+						Mpt: &ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{
+							GpuQuotes: []*ccpb.NvidiaAttestation_GpuInfo{
+								{
+									Uuid:                        "test-b200-uuid-0",
+									DriverVersion:               "test-driver",
+									VbiosVersion:                "test-vbios",
+									GpuArchitectureType:         ccpb.NvidiaAttestation_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+									AttestationCertificateChain: []byte("test-cert-chain-0"),
+									AttestationReport:           []byte("test-report-0"),
+								},
+								{
+									Uuid:                        "test-b200-uuid-1",
+									DriverVersion:               "test-driver",
+									VbiosVersion:                "test-vbios",
+									GpuArchitectureType:         ccpb.NvidiaAttestation_GPU_ARCHITECTURE_TYPE_BLACKWELL,
+									AttestationCertificateChain: []byte("test-cert-chain-1"),
+									AttestationReport:           []byte("test-report-1"),
+								},
+							},
+						},
+					},
+				},
+				GceShieldedIdentity: &ccpb.GceShieldedIdentity{
+					AkCert:      []byte("test-ak-cert"),
+					AkCertChain: [][]byte{[]byte("chain-1"), []byte("chain-2")},
+				},
+				Options: &ccpb.VerifyConfidentialSpaceRequest_ConfidentialSpaceOptions{
+					TokenProfile: ccpb.TokenProfile_TOKEN_PROFILE_DEFAULT_EAT,
+				},
+				GcpCredentials: &ccpb.GcpCredentials{ServiceAccountIdTokens: []string{}},
+				SignedEntities: []*ccpb.SignedEntity{{ContainerImageSignatures: []*ccpb.ContainerImageSignature{}}},
+			},
+		},
 	}
 
 	cmpOpts := append(
@@ -894,6 +1044,7 @@ func TestConvertCSRequestToREST(t *testing.T) {
 		cmpopts.IgnoreUnexported(ccpb.SignedEntity{}),
 		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation{}),
 		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_SinglePassthroughAttestation{}),
+		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{}),
 		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_GpuInfo{}),
 	)
 

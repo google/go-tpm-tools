@@ -4,6 +4,7 @@ package rest
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
 
@@ -357,11 +358,16 @@ func convertCSRequestToREST(request verifier.VerifyAttestationRequest) (*ccpb.Ve
 		return nil, err
 	}
 
+	nvAtt, err := convertNvidiaAttestationToREST(request.NvidiaAttestation)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert NVIDIA attestation: %w", err)
+	}
+
 	csReq := &ccpb.VerifyConfidentialSpaceRequest{
 		Challenge:         verifyAttRequest.Challenge,
 		GcpCredentials:    verifyAttRequest.GcpCredentials,
 		SignedEntities:    verifyAttRequest.ConfidentialSpaceInfo.SignedEntities,
-		NvidiaAttestation: convertNvidiaAttestationToREST(request.NvidiaAttestation),
+		NvidiaAttestation: nvAtt,
 	}
 
 	if request.TDCCELAttestation != nil { // TDX Attestation.
@@ -385,25 +391,59 @@ func convertCSRequestToREST(request verifier.VerifyAttestationRequest) (*ccpb.Ve
 	return csReq, nil
 }
 
-func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport) *ccpb.NvidiaAttestation {
-	// GCA only supports SPT attestation.
-	if nvAtt.GetSpt() != nil {
+func convertGPUInfoToREST(gpuQuote *attestationpb.GpuInfo) (*ccpb.NvidiaAttestation_GpuInfo, error) {
+	if gpuQuote == nil {
+		return nil, errors.New("nil GPU quote")
+	}
+	return &ccpb.NvidiaAttestation_GpuInfo{
+		Uuid:                        gpuQuote.GetUuid(),
+		DriverVersion:               gpuQuote.GetDriverVersion(),
+		VbiosVersion:                gpuQuote.GetVbiosVersion(),
+		GpuArchitectureType:         convertGPUArchToREST(gpuQuote.GetGpuArchitectureType()),
+		AttestationCertificateChain: gpuQuote.GetAttestationCertificateChain(),
+		AttestationReport:           gpuQuote.GetAttestationReport(),
+	}, nil
+}
+
+func convertNvidiaAttestationToREST(nvAtt *attestationpb.NvidiaAttestationReport) (*ccpb.NvidiaAttestation, error) {
+	switch f := nvAtt.GetCcFeature().(type) {
+	case nil:
+		return nil, nil
+	case *attestationpb.NvidiaAttestationReport_Spt:
+		gpuQuote, err := convertGPUInfoToREST(f.Spt.GetGpuQuote())
+		if err != nil {
+			return nil, fmt.Errorf("SPT attestation: %w", err)
+		}
 		return &ccpb.NvidiaAttestation{
 			CcFeature: &ccpb.NvidiaAttestation_Spt{
 				Spt: &ccpb.NvidiaAttestation_SinglePassthroughAttestation{
-					GpuQuote: &ccpb.NvidiaAttestation_GpuInfo{
-						Uuid:                        nvAtt.GetSpt().GetGpuQuote().GetUuid(),
-						DriverVersion:               nvAtt.GetSpt().GetGpuQuote().GetDriverVersion(),
-						VbiosVersion:                nvAtt.GetSpt().GetGpuQuote().GetVbiosVersion(),
-						GpuArchitectureType:         convertGPUArchToREST(nvAtt.GetSpt().GetGpuQuote().GetGpuArchitectureType()),
-						AttestationCertificateChain: nvAtt.GetSpt().GetGpuQuote().GetAttestationCertificateChain(),
-						AttestationReport:           nvAtt.GetSpt().GetGpuQuote().GetAttestationReport(),
-					},
+					GpuQuote: gpuQuote,
 				},
 			},
+		}, nil
+	case *attestationpb.NvidiaAttestationReport_Mpt:
+		rawQuotes := f.Mpt.GetGpuQuotes()
+		if len(rawQuotes) == 0 {
+			return nil, errors.New("MPT attestation has no GPU quotes")
 		}
+		gpuQuotes := make([]*ccpb.NvidiaAttestation_GpuInfo, 0, len(rawQuotes))
+		for i, q := range rawQuotes {
+			converted, err := convertGPUInfoToREST(q)
+			if err != nil {
+				return nil, fmt.Errorf("MPT attestation at index %d: %w", i, err)
+			}
+			gpuQuotes = append(gpuQuotes, converted)
+		}
+		return &ccpb.NvidiaAttestation{
+			CcFeature: &ccpb.NvidiaAttestation_Mpt{
+				Mpt: &ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{
+					GpuQuotes: gpuQuotes,
+				},
+			},
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported NVIDIA CC feature %T", f)
 	}
-	return nil
 }
 
 func convertGPUArchToREST(arch attestationpb.GpuArchitectureType) ccpb.NvidiaAttestation_GpuArchitectureType {
