@@ -1,13 +1,18 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/compute/metadata"
 	"cloud.google.com/go/logging"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-tpm-tools/client"
@@ -75,30 +80,30 @@ func TestTokenWithGCEAK(t *testing.T) {
 				t.Fatalf("dialing %q: %v", mockCloudLoggingServerAddress, err)
 			}
 			defer conn.Close()
-			cloudLogClient, err := logging.NewClient(context.Background(), TestProjectID, option.WithGRPCConn(conn))
-			if err != nil {
-				t.Fatalf("creating cloud logging client: %v", err)
-			}
-			defer cloudLogClient.Close()
 
 			opts := tokenOptions{
-				KeyAlgo:          op.algo,
-				VerifierEndpoint: mockAttestationServer.Server.URL,
-				CloudLog:         true,
-				Audience:         util.FakeCustomAudience,
-				HTTPClient:       mockAttestationServer.Server.Client(),
-				CloudLogClient:   cloudLogClient,
+				keyAlgo:          op.algo,
+				verifierEndpoint: mockAttestationServer.Server.URL,
+				cloudLog:         true,
+				audience:         util.FakeCustomAudience,
+			}
+			deps := tokenDeps{
+				mdsClient:  metadata.NewClient(nil),
+				httpClient: mockAttestationServer.Server.Client(),
+				newCloudLogClient: func(ctx context.Context, _ string) (*logging.Client, error) {
+					return logging.NewClient(ctx, TestProjectID, option.WithGRPCConn(conn))
+				},
 			}
 
 			if op.fail {
-				opts.CustomNonces = []string{"fail test"}
-				_, err := runToken(context.Background(), rwc, opts)
+				opts.customNonces = []string{"fail test"}
+				_, err := runToken(context.Background(), rwc, opts, nil, deps)
 				if err == nil || !strings.Contains(err.Error(), "googleapi: Error 400") {
 					t.Errorf("runToken() = %v, want error containing %q", err, "googleapi: Error 400")
 				}
 			} else {
-				opts.CustomNonces = []string{util.FakeCustomNonce[0], util.FakeCustomNonce[1]}
-				token, err := runToken(context.Background(), rwc, opts)
+				opts.customNonces = []string{util.FakeCustomNonce[0], util.FakeCustomNonce[1]}
+				token, err := runToken(context.Background(), rwc, opts, nil, deps)
 				if err != nil {
 					t.Errorf("runToken() failed: %v", err)
 				}
@@ -111,48 +116,18 @@ func TestTokenWithGCEAK(t *testing.T) {
 }
 
 func TestCopiedCustomEventLogFile(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	test.SkipForRealTPM(t)
-
-	algo := "rsa"
-	var template = map[string]tpm2.Public{
-		"rsa": GCEAKTemplateRSA(),
-		"ecc": GCEAKTemplateECC(),
-	}
-	gceAkTemplate, err := template[algo].Encode()
-	if err != nil {
-		t.Fatalf("failed to encode GCEAKTemplateRSA: %v", err)
-	}
-	err = setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate)
-	if err != nil {
-		t.Error(err)
-	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
-
-	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockMdsServer.Stop()
-
-	mockAttestationServer, err := util.NewMockAttestationServer()
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockAttestationServer.Stop()
+	rwc, mockAttestationServer := setupTokenTestEnv(t)
 
 	opts := tokenOptions{
-		KeyAlgo:          tpm2.AlgRSA,
-		VerifierEndpoint: mockAttestationServer.Server.URL,
-		EventLog:         test.Cos85AmdSevEventLog,
-		HTTPClient:       mockAttestationServer.Server.Client(),
+		keyAlgo:          tpm2.AlgRSA,
+		verifierEndpoint: mockAttestationServer.Server.URL,
+	}
+	deps := tokenDeps{
+		mdsClient:  metadata.NewClient(nil),
+		httpClient: mockAttestationServer.Server.Client(),
 	}
 
-	token, err := runToken(context.Background(), rwc, opts)
+	token, err := runToken(context.Background(), rwc, opts, test.Cos85AmdSevEventLog, deps)
 	if err != nil {
 		t.Errorf("runToken() failed with custom event log: %v", err)
 	}
@@ -161,23 +136,144 @@ func TestCopiedCustomEventLogFile(t *testing.T) {
 	}
 }
 
-func TestParseTokenFlagsReadsEventLogFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "binary_bios_measurements")
-	if err := os.WriteFile(path, test.Cos85AmdSevEventLog, 0644); err != nil {
-		t.Fatal(err)
-	}
+func parseTokenFlags(args []string) (tokenOptions, error) {
 	cmd := &cobra.Command{}
-	addTokenFlags(cmd)
-	if err := cmd.ParseFlags([]string{"--event-log", path}); err != nil {
-		t.Fatalf("ParseFlags() failed: %v", err)
+	parse := addTokenFlags(cmd)
+	if err := cmd.ParseFlags(args); err != nil {
+		return tokenOptions{}, err
 	}
+	return parse()
+}
 
-	opts, err := parseTokenFlags(cmd)
-	if err != nil {
-		t.Fatalf("parseTokenFlags() failed: %v", err)
+func TestParseTokenFlags(t *testing.T) {
+	const defaultEndpoint = "https://confidentialcomputing.googleapis.com"
+	tests := []struct {
+		name string
+		args []string
+		want tokenOptions
+	}{
+		{
+			name: "defaults",
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint},
+		},
+		{
+			name: "ecc_algo",
+			args: []string{"--algo", "ecc"},
+			want: tokenOptions{keyAlgo: tpm2.AlgECC, verifierEndpoint: defaultEndpoint},
+		},
+		{
+			name: "audience",
+			args: []string{"--audience", "https://example.com"},
+			want: tokenOptions{audience: "https://example.com", keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint},
+		},
+		{
+			name: "custom_nonces",
+			args: []string{"--custom-nonce", "nonce-1", "--custom-nonce", "nonce-2"},
+			want: tokenOptions{customNonces: []string{"nonce-1", "nonce-2"}, keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint},
+		},
+		{
+			name: "cloud_log",
+			args: []string{"--audience", "https://example.com", "--cloud-log"},
+			want: tokenOptions{audience: "https://example.com", cloudLog: true, keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint},
+		},
+		{
+			name: "sev_snp",
+			args: []string{"--tee-technology", "sev-snp"},
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint, teeTech: teeTechSEVSNP},
+		},
+		{
+			name: "tdx",
+			args: []string{"--tee-technology", "tdx"},
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint, teeTech: teeTechTDX},
+		},
+		{
+			name: "output_path",
+			args: []string{"--output", "token.jwt"},
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint, outputPath: "token.jwt"},
+		},
+		{
+			name: "verifier_endpoint",
+			args: []string{"--verifier-endpoint", "https://verifier.example.com"},
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: "https://verifier.example.com"},
+		},
+		{
+			name: "event_log_path",
+			args: []string{"--event-log", "/tmp/custom_event_log"},
+			want: tokenOptions{keyAlgo: tpm2.AlgRSA, verifierEndpoint: defaultEndpoint, eventLogPath: "/tmp/custom_event_log"},
+		},
 	}
-	if diff := cmp.Diff(test.Cos85AmdSevEventLog, opts.EventLog); diff != "" {
-		t.Errorf("parseTokenFlags() EventLog mismatch (-want +got):\n%s", diff)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseTokenFlags(tc.args)
+			if err != nil {
+				t.Fatalf("parseTokenFlags(%q) = %v, want nil", tc.args, err)
+			}
+			if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(tokenOptions{})); diff != "" {
+				t.Errorf("parseTokenFlags(%q) returned unexpected diff (-want +got):\n%s", tc.args, diff)
+			}
+		})
+	}
+}
+
+func TestParseTokenFlagsValidationErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{
+			name:    "cloud_log_without_audience",
+			args:    []string{"--cloud-log"},
+			wantErr: errCloudLogRequiresAudience,
+		},
+		{
+			name:    "unknown_tee_technology",
+			args:    []string{"--tee-technology", "sev"},
+			wantErr: errUnknownTEETechnology,
+		},
+		{
+			name:    "empty_verifier_endpoint",
+			args:    []string{"--verifier-endpoint", ""},
+			wantErr: errEmptyVerifierEndpoint,
+		},
+		{
+			name:    "empty_event_log_path",
+			args:    []string{"--event-log", ""},
+			wantErr: errEmptyEventLogPath,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseTokenFlags(tc.args); !errors.Is(err, tc.wantErr) {
+				t.Errorf("parseTokenFlags(%q) = %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTokenCmdErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{
+			name:    "invalid_flags",
+			args:    []string{"token", "--cloud-log"},
+			wantErr: errCloudLogRequiresAudience,
+		},
+		{
+			name:    "missing_event_log",
+			args:    []string{"token", "--event-log", filepath.Join(t.TempDir(), "missing")},
+			wantErr: os.ErrNotExist,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := execute(tc.args, nil); !errors.Is(err, tc.wantErr) {
+				t.Errorf("execute(%q) = %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -245,39 +341,49 @@ func TestTokenCmdInvalidAlgo(t *testing.T) {
 	}
 }
 
-func TestTokenCmdOutputPath(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
+func setupTokenTestEnv(t *testing.T) (io.ReadWriteCloser, *util.MockAttestationServer) {
+	t.Helper()
 	test.SkipForRealTPM(t)
 
-	algo := "rsa"
-	var template = map[string]tpm2.Public{
-		"rsa": GCEAKTemplateRSA(),
-	}
-	gceAkTemplate, err := template[algo].Encode()
+	rwc := test.GetTPM(t)
+	t.Cleanup(func() { client.CheckedClose(t, rwc) })
+
+	gceAKTemplate, err := GCEAKTemplateRSA().Encode()
 	if err != nil {
 		t.Fatalf("failed to encode GCEAKTemplateRSA: %v", err)
 	}
-	err = setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate)
-	if err != nil {
-		t.Error(err)
+	if err := setGCEAKCertTemplate(t, rwc, "rsa", gceAKTemplate); err != nil {
+		t.Fatalf("setGCEAKCertTemplate() failed: %v", err)
 	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
+	t.Cleanup(func() {
+		tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex["rsa"]))
+		tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex["rsa"]))
+	})
 
-	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
+	dummyMetaInstance := util.Instance{
+		ProjectID:     "test-project",
+		ProjectNumber: "1922337278274",
+		Zone:          "us-central-1a",
+		InstanceID:    "12345678",
+		InstanceName:  "default",
 	}
-	defer mockMdsServer.Stop()
+	mockMDSServer, err := util.NewMetadataServer(dummyMetaInstance)
+	if err != nil {
+		t.Fatalf("NewMetadataServer() failed: %v", err)
+	}
+	t.Cleanup(mockMDSServer.Stop)
 
 	mockAttestationServer, err := util.NewMockAttestationServer()
 	if err != nil {
-		t.Error(err)
+		t.Fatalf("NewMockAttestationServer() failed: %v", err)
 	}
-	defer mockAttestationServer.Stop()
+	t.Cleanup(mockAttestationServer.Stop)
+
+	return rwc, mockAttestationServer
+}
+
+func TestTokenCmdOutputPath(t *testing.T) {
+	rwc, mockAttestationServer := setupTokenTestEnv(t)
 
 	outPath := filepath.Join(t.TempDir(), "token.txt")
 	root := newGotpmCmd(testTPM(rwc), testHTTPClient(mockAttestationServer.Server.Client()))
@@ -293,5 +399,67 @@ func TestTokenCmdOutputPath(t *testing.T) {
 	}
 	if len(data) == 0 {
 		t.Error("expected non-empty output file")
+	}
+}
+
+func TestTokenCmdWritesToStdoutByDefault(t *testing.T) {
+	rwc, mockAttestationServer := setupTokenTestEnv(t)
+
+	var out bytes.Buffer
+	root := newGotpmCmd(testTPM(rwc), testHTTPClient(mockAttestationServer.Server.Client()))
+	root.SetOut(&out)
+	args := []string{"token", "--verifier-endpoint", mockAttestationServer.Server.URL}
+	root.SetArgs(args)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("Execute(%q) = %v, want nil", args, err)
+	}
+	if !strings.HasSuffix(out.String(), "\n") || len(strings.TrimSpace(out.String())) == 0 {
+		t.Errorf("Execute(%q) wrote %q, want non-empty token line", args, out.String())
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTokenCmdEventLog(t *testing.T) {
+	rwc, mockAttestationServer := setupTokenTestEnv(t)
+
+	httpClient := *mockAttestationServer.Server.Client()
+	baseTransport := httpClient.Transport
+	var gotEventLog []byte
+	httpClient.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, ":verifyAttestation") {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req struct {
+				TPMAttestation struct {
+					TCGEventLog []byte `json:"tcgEventLog"`
+				} `json:"tpmAttestation"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				return nil, err
+			}
+			gotEventLog = req.TPMAttestation.TCGEventLog
+		}
+		return baseTransport.RoundTrip(r)
+	})
+
+	eventLogPath := filepath.Join(t.TempDir(), "binary_bios_measurements")
+	if err := os.WriteFile(eventLogPath, test.Cos85AmdSevEventLog, 0644); err != nil {
+		t.Fatalf("os.WriteFile() = %v, want nil", err)
+	}
+
+	root := newGotpmCmd(testTPM(rwc), testHTTPClient(&httpClient))
+	args := []string{"token", "--quiet", "--verifier-endpoint", mockAttestationServer.Server.URL, "--event-log", eventLogPath}
+	root.SetArgs(args)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("Execute(%q) = %v, want nil", args, err)
+	}
+	if diff := cmp.Diff(test.Cos85AmdSevEventLog, gotEventLog); diff != "" {
+		t.Errorf("VerifyAttestation TCGEventLog mismatch (-want +got):\n%s", diff)
 	}
 }

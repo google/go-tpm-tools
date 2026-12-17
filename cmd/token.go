@@ -27,139 +27,79 @@ import (
 
 const toolName = "gotpm"
 
-func getTEEDeviceFromTech(tech string) (client.TEEDevice, error) {
-	switch tech {
-	case sevSNP:
-		device, err := client.CreateSevSnpQuoteProvider()
-		if err != nil {
-			return nil, fmt.Errorf("failed to create %s quote provider: %w", sevSNP, err)
-		}
-		return device, nil
-	case tdx:
-		device, err := client.CreateTdxQuoteProvider()
-		if err != nil {
-			return nil, fmt.Errorf("failed to create %s quote provider: %w", tdx, err)
-		}
-		return device, nil
-	case "":
-		return nil, nil
-	default:
-		return nil, fmt.Errorf("tee-technology should be either empty or should have values %s or %s", sevSNP, tdx)
-	}
-}
+var (
+	errCloudLogRequiresAudience = errors.New("cloud logging requires the --audience flag")
+	errEmptyEventLogPath        = errors.New("event-log path cannot be empty")
+	errEmptyVerifierEndpoint    = errors.New("verifier-endpoint cannot be empty")
+)
 
-// tokenOptions contains the parameters for generating an attestation claims token.
 type tokenOptions struct {
-	Audience         string
-	CustomNonces     []string
-	KeyAlgo          tpm2.Algorithm
-	VerifierEndpoint string
-	EventLog         []byte
-	OutputPath       string
-	CloudLog         bool
-	TEETechnology    string
-	MDSClient        *metadata.Client
-	HTTPClient       *http.Client
-	CloudLogClient   *logging.Client
-	Debug            io.Writer
+	audience         string
+	customNonces     []string
+	keyAlgo          tpm2.Algorithm
+	verifierEndpoint string
+	eventLogPath     string
+	outputPath       string
+	cloudLog         bool
+	teeTech          teeTech
 }
 
-// addTokenFlags registers the token flags on cmd.
-// Callers read the flag values with parseTokenFlags.
-func addTokenFlags(cmd *cobra.Command) {
+type tokenDeps struct {
+	mdsClient         *metadata.Client
+	httpClient        *http.Client
+	newCloudLogClient func(ctx context.Context, projectID string) (*logging.Client, error)
+	debug             io.Writer
+}
+
+func addTokenFlags(cmd *cobra.Command) func() (tokenOptions, error) {
+	var opts tokenOptions
+	var teeTechnology string
 	flags := cmd.PersistentFlags()
-	flags.String("output", "", "output file (defaults to stdout)")
-	keyAlgo := tpm2.AlgRSA
+	flags.StringVar(&opts.outputPath, "output", "", "output file (defaults to stdout)")
+	opts.keyAlgo = tpm2.AlgRSA
 	algo := algoFlag{
-		value:   &keyAlgo,
+		value:   &opts.keyAlgo,
 		allowed: []tpm2.Algorithm{tpm2.AlgRSA, tpm2.AlgECC},
 	}
 	flags.Var(&algo, "algo", "public key algorithm: "+algo.Allowed())
-	flags.String("event-log", "/sys/kernel/security/tpm0/binary_bios_measurements", "specifies the event log file path.")
-	flags.String("tee-technology", "", "indicates the type of TEE hardware. Should be either empty or one of sev-snp or tdx")
-	cmd.Flags().String("verifier-endpoint", "https://confidentialcomputing.googleapis.com",
+	flags.StringVar(&opts.eventLogPath, "event-log", "/sys/kernel/security/tpm0/binary_bios_measurements", "specifies the event log file path.")
+	flags.StringVar(&teeTechnology, "tee-technology", "", "indicates the type of TEE hardware. Should be either empty or one of sev-snp or tdx")
+	cmd.Flags().StringVar(&opts.verifierEndpoint, "verifier-endpoint", "https://confidentialcomputing.googleapis.com",
 		"the attestation verifier endpoint used to retrieve an attestation claims token")
-	cmd.Flags().Bool("cloud-log", false,
+	cmd.Flags().BoolVar(&opts.cloudLog, "cloud-log", false,
 		"logs the attestation and token to Cloud Logging for auditing purposes. Requires the audience flag.")
-	cmd.Flags().String("audience", "",
+	cmd.Flags().StringVar(&opts.audience, "audience", "",
 		"the audience field in the claims token. Cannot be sts.googleapis.com.")
-	cmd.Flags().StringArray("custom-nonce", nil,
+	cmd.Flags().StringArrayVar(&opts.customNonces, "custom-nonce", nil,
 		"the custom nonce field in the claims token. use this flag multiple times to add multiple custom nonces.")
-}
 
-func parseTokenFlags(cmd *cobra.Command) (tokenOptions, error) {
-	flags := cmd.Flags()
-	opts := tokenOptions{}
-
-	var err error
-	if flags.Changed("verifier-endpoint") {
-		opts.VerifierEndpoint, err = flags.GetString("verifier-endpoint")
+	return func() (tokenOptions, error) {
+		if opts.cloudLog && opts.audience == "" {
+			return tokenOptions{}, errCloudLogRequiresAudience
+		}
+		if opts.verifierEndpoint == "" {
+			return tokenOptions{}, errEmptyVerifierEndpoint
+		}
+		tech, err := parseTEETech(teeTechnology)
 		if err != nil {
 			return tokenOptions{}, err
 		}
-	}
-	if flags.Changed("audience") {
-		opts.Audience, err = flags.GetString("audience")
-		if err != nil {
-			return tokenOptions{}, err
+		eventLogSet := cmd.Flags().Changed("event-log")
+		if eventLogSet && opts.eventLogPath == "" {
+			return tokenOptions{}, errEmptyEventLogPath
 		}
-	}
-	if flags.Changed("custom-nonce") {
-		opts.CustomNonces, err = flags.GetStringArray("custom-nonce")
-		if err != nil {
-			return tokenOptions{}, err
+		out := opts
+		out.teeTech = tech
+		if !eventLogSet {
+			// Only read a file when --event-log is passed; otherwise client.Attest reads the TPM event log.
+			out.eventLogPath = ""
 		}
+		return out, nil
 	}
-	if flags.Changed("cloud-log") {
-		opts.CloudLog, err = flags.GetBool("cloud-log")
-		if err != nil {
-			return tokenOptions{}, err
-		}
-	}
-	if flags.Changed("tee-technology") {
-		opts.TEETechnology, err = flags.GetString("tee-technology")
-		if err != nil {
-			return tokenOptions{}, err
-		}
-	}
-	if flags.Changed("output") {
-		opts.OutputPath, err = flags.GetString("output")
-		if err != nil {
-			return tokenOptions{}, err
-		}
-	}
-
-	if flags.Changed("algo") {
-		if f := flags.Lookup("algo"); f != nil && f.Value.String() != "" {
-			switch val := f.Value.String(); val {
-			case "rsa":
-				opts.KeyAlgo = tpm2.AlgRSA
-			case "ecc":
-				opts.KeyAlgo = tpm2.AlgECC
-			default:
-				return tokenOptions{}, fmt.Errorf("unsupported key algorithm: %q", val)
-			}
-		}
-	} else {
-		opts.KeyAlgo = tpm2.AlgRSA
-	}
-
-	if flags.Changed("event-log") {
-		eventLogPath, err := flags.GetString("event-log")
-		if err != nil {
-			return tokenOptions{}, err
-		}
-		data, err := os.ReadFile(eventLogPath)
-		if err != nil {
-			return tokenOptions{}, fmt.Errorf("reading event log: %w", err)
-		}
-		opts.EventLog = data
-	}
-
-	return opts, nil
 }
 
 func newTokenCmd(o *gotpmOptions) *cobra.Command {
+	var parseFlags func() (tokenOptions, error)
 	cmd := &cobra.Command{
 		Use:   "token",
 		Short: "Attest and fetch an OIDC token from Google Attestation Verification Service.",
@@ -169,9 +109,16 @@ The OIDC token includes claims regarding the GCE VM, which is verified by Attest
 `,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts, err := parseTokenFlags(cmd)
+			opts, err := parseFlags()
 			if err != nil {
 				return err
+			}
+			var eventLog []byte
+			if opts.eventLogPath != "" {
+				eventLog, err = os.ReadFile(opts.eventLogPath)
+				if err != nil {
+					return fmt.Errorf("reading event log: %w", err)
+				}
 			}
 
 			rwc, err := o.openTPM()
@@ -184,26 +131,32 @@ The OIDC token includes claims regarding the GCE VM, which is verified by Attest
 			if err != nil {
 				return fmt.Errorf("creating HTTP client: %w", err)
 			}
-			opts.Debug = o.debugOutput()
-			opts.HTTPClient = httpClient
-			token, err := runToken(cmd.Context(), rwc, opts)
+			deps := tokenDeps{
+				mdsClient:  metadata.NewClient(nil),
+				httpClient: httpClient,
+				newCloudLogClient: func(ctx context.Context, projectID string) (*logging.Client, error) {
+					return logging.NewClient(ctx, projectID)
+				},
+				debug: o.debugOutput(),
+			}
+			token, err := runToken(cmd.Context(), rwc, opts, eventLog, deps)
 			if err != nil {
 				return err
 			}
 
-			if opts.OutputPath == "" {
+			if opts.outputPath == "" {
 				if _, err := fmt.Fprintf(o.messageOutput(), "%s\n", token); err != nil {
 					return fmt.Errorf("writing token: %w", err)
 				}
 				return nil
 			}
-			if err := os.WriteFile(opts.OutputPath, token, 0644); err != nil {
-				return fmt.Errorf("failed to write token: %w", err)
+			if err := os.WriteFile(opts.outputPath, token, 0644); err != nil {
+				return fmt.Errorf("writing token: %w", err)
 			}
 			return nil
 		},
 	}
-	addTokenFlags(cmd)
+	parseFlags = addTokenFlags(cmd)
 	// TODO: Add TEE hardware OIDC token generation. If hardware technology needs
 	// a variable-length tee-nonce, update the flag description.
 	// addTeeNonceflag(cmd)
@@ -211,65 +164,57 @@ The OIDC token includes claims regarding the GCE VM, which is verified by Attest
 }
 
 // runToken retrieves an OIDC claims token from the verification service using the provided TPM.
-func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte, error) {
-	debug := opts.Debug
+// Callers must pass validated tokenOptions (with keyAlgo and verifierEndpoint set) and non-nil
+// deps.mdsClient, deps.httpClient, and (when opts.cloudLog is true) deps.newCloudLogClient.
+func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions, eventLog []byte, deps tokenDeps) ([]byte, error) {
+	debug := deps.debug
 	if debug == nil {
 		debug = io.Discard
 	}
-	if opts.VerifierEndpoint == "" {
-		opts.VerifierEndpoint = "https://confidentialcomputing.googleapis.com"
+	if deps.mdsClient == nil {
+		return nil, errors.New("missing metadata client")
 	}
-	if opts.KeyAlgo == tpm2.AlgUnknown {
-		opts.KeyAlgo = tpm2.AlgRSA
-	}
-	if opts.MDSClient == nil {
-		opts.MDSClient = metadata.NewClient(nil)
-	}
-	if opts.HTTPClient == nil {
+	if deps.httpClient == nil {
 		return nil, errors.New("missing HTTP client")
 	}
 
-	fmt.Fprintf(debug, "Attestation Address is set to %s\n", opts.VerifierEndpoint)
+	fmt.Fprintf(debug, "Attestation Address is set to %s\n", opts.verifierEndpoint)
 
-	region, err := util.GetRegion(opts.MDSClient)
+	region, err := util.GetRegion(deps.mdsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch Region from MDS, the tool is probably not running in a GCE VM: %w", err)
 	}
 
-	projectID, err := opts.MDSClient.ProjectIDWithContext(ctx)
+	projectID, err := deps.mdsClient.ProjectIDWithContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve ProjectID from MDS: %w", err)
 	}
 
-	verifierClient, err := util.NewRESTClient(ctx, opts.VerifierEndpoint, projectID, region, option.WithHTTPClient(opts.HTTPClient))
+	verifierClient, err := util.NewRESTClient(ctx, opts.verifierEndpoint, projectID, region, option.WithHTTPClient(deps.httpClient))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create REST verifier client: %w", err)
 	}
 
-	ak, err := createAttestationKey(rwc, attestKeyGCE, opts.KeyAlgo)
+	ak, err := createAttestationKey(rwc, attestKeyGCE, opts.keyAlgo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get an AK: %w", err)
 	}
 	defer ak.Close()
 	if ak.Cert() == nil {
-		return nil, fmt.Errorf("failed to find GCE AK Certificate on this VM: try creating a new VM or verifying the VM has an EK cert using get-shielded-identity gcloud command. The used key algorithm is: %v", opts.KeyAlgo)
+		return nil, fmt.Errorf("failed to find GCE AK Certificate on this VM: try creating a new VM or verifying the VM has an EK cert using get-shielded-identity gcloud command. The used key algorithm is: %v", opts.keyAlgo)
 	}
 
 	var cloudLogger *logging.Logger
-	if opts.CloudLog {
-		if opts.Audience == "" {
-			return nil, errors.New("cloud logging requires the --audience flag")
+	if opts.cloudLog {
+		if deps.newCloudLogClient == nil {
+			return nil, errors.New("missing cloud logging client factory")
 		}
-		if opts.CloudLogClient != nil {
-			cloudLogger = opts.CloudLogClient.Logger(toolName)
-		} else {
-			cloudLogClient, err := logging.NewClient(ctx, projectID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create cloud logging client: %w", err)
-			}
-			defer cloudLogClient.Close()
-			cloudLogger = cloudLogClient.Logger(toolName)
+		cloudLogClient, err := deps.newCloudLogClient(ctx, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create cloud logging client: %w", err)
 		}
+		defer cloudLogClient.Close()
+		cloudLogger = cloudLogClient.Logger(toolName)
 		fmt.Fprintf(debug, "cloudLogger created for project: %s\n", projectID)
 	}
 
@@ -280,7 +225,7 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		return nil, err
 	}
 
-	principalTokens, err := util.PrincipalFetcher(challenge.Name, opts.MDSClient)
+	principalTokens, err := util.PrincipalFetcher(challenge.Name, deps.mdsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get principal tokens: %w", err)
 	}
@@ -288,18 +233,15 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 	attestOpts := client.AttestOpts{
 		Nonce:            challenge.Nonce,
 		CertChainFetcher: http.DefaultClient,
+		TCGEventLog:      eventLog,
 	}
 
-	attestOpts.TEEDevice, err = getTEEDeviceFromTech(opts.TEETechnology)
-	if err != nil {
-		return nil, err
-	}
-	if attestOpts.TEEDevice != nil {
+	if opts.teeTech != "" {
+		attestOpts.TEEDevice, err = opts.teeTech.createDevice()
+		if err != nil {
+			return nil, err
+		}
 		defer attestOpts.TEEDevice.Close()
-	}
-
-	if opts.EventLog != nil {
-		attestOpts.TCGEventLog = opts.EventLog
 	}
 
 	attestation, err := ak.Attest(attestOpts)
@@ -311,24 +253,24 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		Challenge:      challenge,
 		GcpCredentials: principalTokens,
 		Attestation:    attestation,
-		TokenOptions:   &models.TokenOptions{Audience: opts.Audience, Nonces: opts.CustomNonces, TokenType: "OIDC"},
+		TokenOptions:   &models.TokenOptions{Audience: opts.audience, Nonces: opts.customNonces, TokenType: "OIDC"},
 	}
 
-	if opts.TEETechnology == tdx {
+	if opts.teeTech == teeTechTDX {
 		if attestation.GetTdxAttestation() != nil {
 			fmt.Fprintln(debug, "Using Explicit TDCCELAttestation Path (ACPI tables)")
 
-			zone, err := opts.MDSClient.ZoneWithContext(ctx)
+			zone, err := deps.mdsClient.ZoneWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch zone from MDS: %w", err)
 			}
 
-			projectNumber, err := opts.MDSClient.NumericProjectIDWithContext(ctx)
+			projectNumber, err := deps.mdsClient.NumericProjectIDWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to retrieve project number from MDS: %w", err)
 			}
 
-			instanceID, err := opts.MDSClient.InstanceIDWithContext(ctx)
+			instanceID, err := deps.mdsClient.InstanceIDWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to retrieve instance ID from MDS: %w", err)
 			}
@@ -390,7 +332,7 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		return nil, fmt.Errorf("failed to format claims: %w", err)
 	}
 
-	if opts.CloudLog {
+	if opts.cloudLog {
 		cloudLogger.Log(logging.Entry{Payload: challenge})
 		cloudLogger.Log(logging.Entry{Payload: attestation})
 		cloudLogger.Log(logging.Entry{Payload: map[string]string{"token": string(token)}})
