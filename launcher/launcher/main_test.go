@@ -4,7 +4,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	clogging "cloud.google.com/go/logging"
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-tpm-tools/launcher"
 	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/spec"
@@ -128,6 +131,145 @@ func TestGetExitCode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if rc := getExitCode(tc.isHardened, tc.restartPolicy, tc.err); rc != tc.expectedReturnCode {
 				t.Errorf("got %d, wanted %d", rc, tc.expectedReturnCode)
+			}
+		})
+	}
+}
+
+// fakeLogger records the messages of Info calls.
+type fakeLogger struct {
+	infos []string
+}
+
+func (f *fakeLogger) Log(clogging.Severity, string, ...any) {}
+func (f *fakeLogger) Info(msg string, _ ...any)             { f.infos = append(f.infos, msg) }
+func (f *fakeLogger) Warn(string, ...any)                   {}
+func (f *fakeLogger) Error(string, ...any)                  {}
+func (f *fakeLogger) Close()                                {}
+
+func closedChannel() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+func TestLauncherExitCode_HostShutdownOnHardenedImagePowersOff(t *testing.T) {
+	launchSpec := spec.LaunchSpec{Hardened: true, RestartPolicy: spec.Never}
+
+	got := launcherExitCode(&fakeLogger{}, launchSpec, closedChannel(), time.Now(), nil)
+
+	if got != poweroffRC {
+		t.Errorf("launcherExitCode() = %d, want %d", got, poweroffRC)
+	}
+}
+
+func TestLauncherExitCode_HostShutdownOnDebugImageHolds(t *testing.T) {
+	launchSpec := spec.LaunchSpec{Hardened: false, RestartPolicy: spec.Never}
+
+	got := launcherExitCode(&fakeLogger{}, launchSpec, closedChannel(), time.Now(), nil)
+
+	if got != holdRC {
+		t.Errorf("launcherExitCode() = %d, want %d", got, holdRC)
+	}
+}
+
+func TestLauncherExitCode_HostShutdownTakesPrecedence(t *testing.T) {
+	testcases := []struct {
+		name          string
+		restartPolicy spec.RestartPolicy
+		err           error
+	}{
+		{"TPM open error", spec.Never, &launcher.TPMOpenError{Err: errors.New("open failed")}},
+		{"TPM init error", spec.Never, &launcher.TPMInitError{Err: errors.New("init failed")}},
+		{"restart policy Always", spec.Always, nil},
+		{"restart policy OnFailure with workload error", spec.OnFailure, &launcher.WorkloadError{ReturnCode: 1}},
+		{"restart policy OnFailure with retryable error", spec.OnFailure, &launcher.RetryableError{Err: errors.New("retry")}},
+		{"restart policy Never with workload error", spec.Never, &launcher.WorkloadError{ReturnCode: 1}},
+		{"non-retryable error", spec.Never, errors.New("launcher failed")},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			launchSpec := spec.LaunchSpec{Hardened: true, RestartPolicy: tc.restartPolicy}
+
+			got := launcherExitCode(&fakeLogger{}, launchSpec, closedChannel(), time.Now(), tc.err)
+
+			if got != poweroffRC {
+				t.Errorf("launcherExitCode() = %d, want %d", got, poweroffRC)
+			}
+		})
+	}
+}
+
+func TestLauncherExitCode_HostShutdownSkipsWorkloadCompletedLog(t *testing.T) {
+	logger := &fakeLogger{}
+	launchSpec := spec.LaunchSpec{Hardened: true}
+
+	launcherExitCode(logger, launchSpec, closedChannel(), time.Now(), nil)
+
+	if len(logger.infos) != 0 {
+		t.Errorf("launcherExitCode() logged %q, want no logs", logger.infos)
+	}
+}
+
+func TestLauncherExitCode_WithoutHostShutdown(t *testing.T) {
+	testcases := []struct {
+		name          string
+		isHardened    bool
+		restartPolicy spec.RestartPolicy
+		err           error
+		want          int
+	}{
+		{"TPM open error", true, spec.Never, &launcher.TPMOpenError{Err: errors.New("open failed")}, rebootRC},
+		{"TPM init error", true, spec.OnFailure, &launcher.TPMInitError{Err: errors.New("init failed")}, failRC},
+		{"workload error with restart policy OnFailure", true, spec.OnFailure, &launcher.WorkloadError{ReturnCode: 1}, rebootRC},
+		{"success with restart policy Always", true, spec.Always, nil, rebootRC},
+		{"success with restart policy Never", true, spec.Never, nil, successRC},
+		{"debug image", false, spec.Never, nil, holdRC},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			launchSpec := spec.LaunchSpec{Hardened: tc.isHardened, RestartPolicy: tc.restartPolicy}
+
+			got := launcherExitCode(&fakeLogger{}, launchSpec, make(chan struct{}), time.Now(), tc.err)
+
+			if got != tc.want {
+				t.Errorf("launcherExitCode() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLauncherExitCode_LogsWorkloadCompleted(t *testing.T) {
+	logger := &fakeLogger{}
+	launchSpec := spec.LaunchSpec{Hardened: true}
+
+	launcherExitCode(logger, launchSpec, make(chan struct{}), time.Now(), nil)
+
+	if diff := cmp.Diff([]string{"Workload completed"}, logger.infos); diff != "" {
+		t.Errorf("launcherExitCode() logs mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestLauncherExitCode_TPMErrorSkipsWorkloadCompletedLog(t *testing.T) {
+	testcases := []struct {
+		name string
+		err  error
+	}{
+		{"TPM open error", &launcher.TPMOpenError{Err: errors.New("open failed")}},
+		{"TPM init error", &launcher.TPMInitError{Err: errors.New("init failed")}},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &fakeLogger{}
+			launchSpec := spec.LaunchSpec{Hardened: true}
+
+			launcherExitCode(logger, launchSpec, make(chan struct{}), time.Now(), tc.err)
+
+			if len(logger.infos) != 0 {
+				t.Errorf("launcherExitCode() logged %q, want no logs", logger.infos)
 			}
 		})
 	}
