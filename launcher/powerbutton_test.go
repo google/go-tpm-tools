@@ -2,10 +2,12 @@ package launcher
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -205,16 +207,24 @@ func TestWaitForShutdown_NilFileReturnsError(t *testing.T) {
 	}
 }
 
+// usePowerButton makes hostShutdown read the power button from file.
+func usePowerButton(t *testing.T, file io.ReadCloser) {
+	t.Helper()
+	orig := openPowerButton
+	t.Cleanup(func() { openPowerButton = orig })
+	openPowerButton = func(logger logging.Logger) (*powerButtonListener, error) {
+		return &powerButtonListener{file: file, logger: logger}, nil
+	}
+}
+
 func TestHostShutdown_HardenedClosesOnPowerButtonPress(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
-	powerButton := &powerButtonListener{
-		file:   pr,
-		logger: logging.SimpleLogger(),
-	}
+	usePowerButton(t, pr)
 
-	shutdown := hostShutdown(t.Context(), true, powerButton, logging.SimpleLogger())
+	shutdown, stop := hostShutdown(true, logging.SimpleLogger())
+	defer stop()
 
 	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
 		t.Fatalf("failed to write power event: %v", err)
@@ -227,13 +237,59 @@ func TestHostShutdown_HardenedClosesOnPowerButtonPress(t *testing.T) {
 }
 
 func TestHostShutdown_HardenedWithoutPowerButtonStaysOpen(t *testing.T) {
-	shutdown := hostShutdown(t.Context(), true, nil, logging.SimpleLogger())
+	orig := openPowerButton
+	t.Cleanup(func() { openPowerButton = orig })
+	openPowerButton = func(logging.Logger) (*powerButtonListener, error) {
+		return nil, errors.New("no power button")
+	}
+
+	shutdown, stop := hostShutdown(true, logging.SimpleLogger())
+	defer stop()
 
 	select {
 	case <-shutdown:
 		t.Error("shutdown channel is closed, want open")
 	default:
 	}
+}
+
+func TestHostShutdown_HardenedStopClosesPowerButton(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	defer pw.Close()
+	usePowerButton(t, pr)
+
+	_, stop := hostShutdown(true, logging.SimpleLogger())
+	stop()
+
+	if err := pr.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("pr.Close() after stop() error = %v, want %v", err, os.ErrClosed)
+	}
+}
+
+func TestHostShutdown_DebugClosesOnSigterm(t *testing.T) {
+	shutdown, stop := hostShutdown(false, logging.SimpleLogger())
+	defer stop()
+
+	// The signal does not end the test because hostShutdown handles SIGTERM before it returns.
+	// If hostShutdown does not handle SIGTERM yet, the signal ends the test binary.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("syscall.Kill(SIGTERM) error = %v", err)
+	}
+	select {
+	case <-shutdown:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the shutdown channel to close")
+	}
+}
+
+func TestHostShutdown_DebugStopTwiceDoesNotPanic(_ *testing.T) {
+	_, stop := hostShutdown(false, logging.SimpleLogger())
+
+	stop()
+	stop()
 }
 
 func TestParseProcDevices_Found(t *testing.T) {
