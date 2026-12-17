@@ -12,6 +12,7 @@ import (
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 type testLogger struct {
@@ -157,9 +158,39 @@ func TestWaitForReadyOverSocket(t *testing.T) {
 		go gs.Serve(lis)
 	}()
 
-	if err := WaitForReady(t.Context(), sock, 10*time.Second, 10*time.Millisecond, &testLogger{}); err != nil {
+	if err := WaitForReady(t.Context(), sock, 10*time.Second, 10*time.Millisecond, &testLogger{}, (&net.Dialer{}).DialContext); err != nil {
 		t.Fatalf("WaitForReady() = %v, want nil", err)
 	}
+}
+
+// startBufconnServer starts an isolated in-memory gRPC server that reports READY.
+func startBufconnServer(t *testing.T) *bufconn.Listener {
+	t.Helper()
+	lis := bufconn.Listen(1024 * 1024)
+	gs := grpc.NewServer()
+	gpumanagerpb.RegisterGpuManagerServiceServer(gs, fakeServer{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = gs.Serve(lis)
+	}()
+	t.Cleanup(func() {
+		gs.Stop()
+		<-done
+	})
+	return lis
+}
+
+func TestWaitForReadyWithDialer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lis := startBufconnServer(t)
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}
+		if err := WaitForReady(t.Context(), "/gpu-manager.sock", time.Minute, time.Second, &testLogger{}, dial); err != nil {
+			t.Fatalf("WaitForReady() = %v, want nil", err)
+		}
+	})
 }
 
 func TestWaitForReadyContextCancelled(t *testing.T) {
