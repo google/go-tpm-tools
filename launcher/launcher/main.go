@@ -161,7 +161,9 @@ func main() {
 			logger.Info(exitMessage, "exit_code", exitCode)
 		}
 	}()
-	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
+	shutdown, stop := launcher.HostShutdown(launchSpec.Hardened, logger)
+	defer stop()
+	if err = launcher.StartLauncher(ctx, shutdown, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
 		logger.Error(err.Error())
 		var tpmOpenErr *launcher.TPMOpenError
 		if errors.As(err, &tpmOpenErr) {

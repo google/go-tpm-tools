@@ -46,8 +46,8 @@ var expectedTPMDAParams = TPMDAParams{
 }
 
 // StartLauncher orchestrates the client creation, image pulling, attestation agent setup,
-// and runs the ContainerRunner.
-func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger logging.Logger, serialConsole *os.File, pinnedClient *http.Client, googleClient *http.Client, prebuiltModulesDigest string) error {
+// and runs the ContainerRunner. The shutdown channel is closed when the host shuts down the VM.
+func StartLauncher(ctx context.Context, shutdown <-chan struct{}, launchSpec spec.LaunchSpec, logger logging.Logger, serialConsole *os.File, pinnedClient *http.Client, googleClient *http.Client, prebuiltModulesDigest string) error {
 	if pinnedClient == nil {
 		return errors.New("pinnedClient must be non-nil")
 	}
@@ -73,12 +73,17 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	}
 	ctx = namespaces.WithNamespace(ctx, namespaces.Default)
 
+	// The host shutdown cancels setupCtx. Use setupCtx only for the slow setup steps.
+	// The TEE server, the workload and the teardown must keep working after the host shutdown.
+	setupCtx, cancelSetup := cancelOnClose(ctx, shutdown)
+	defer cancelSetup()
+
 	if launchSpec.InstallGpuDriver {
 		if launchSpec.Experiments.BcMode || launchSpec.Experiments.GB300CCMode {
 			logger.Info("GPU driver is pre-installed in BC and GB300 CC mode")
 		} else {
 			installer := gpu.NewDriverInstaller(containerdClient, launchSpec, logger, pinnedClient, prebuiltModulesDigest)
-			err = installer.InstallGPUDrivers(ctx)
+			err = installer.InstallGPUDrivers(setupCtx)
 			if err != nil {
 				return fmt.Errorf("failed to install gpu drivers: %v", err)
 			}
@@ -91,7 +96,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		}
 	}
 
-	image, err := initImage(ctx, containerdClient, launchSpec, token, pinnedClient)
+	image, err := initImage(setupCtx, containerdClient, launchSpec, token, pinnedClient)
 	if err != nil {
 		return err
 	}
@@ -137,7 +142,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		// HEALTH_STATE_READY. Fail closed on HEALTH_STATE_BMSAI_FAILED or a
 		// timeout.
 		logger.Info("GB300 CC mode: waiting for gpu-manager to prepare the GPUs")
-		if err := gpumanager.WaitForReady(ctx, gpumanager.DefaultSocketPath, gpumanager.DefaultTimeout, gpumanager.DefaultPollInterval, logger); err != nil {
+		if err := gpumanager.WaitForReady(setupCtx, gpumanager.DefaultSocketPath, gpumanager.DefaultTimeout, gpumanager.DefaultPollInterval, logger); err != nil {
 			return fmt.Errorf("GB300 CC mode: GPUs are not ready: %w", err)
 		}
 	}
@@ -150,7 +155,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		// Wait until the udev Local SSD link count matches the metadata server, failing closed otherwise.
 		// Link validation happens later when passing the devices to the workload.
 		logger.Info("GB300 CC mode: waiting for the Local SSDs")
-		if err := waitForLSSDs(ctx, mdsClient, defaultLSSDHostDir, lssdWaitTimeout, lssdPollInterval, logger); err != nil {
+		if err := waitForLSSDs(setupCtx, mdsClient, defaultLSSDHostDir, lssdWaitTimeout, lssdPollInterval, logger); err != nil {
 			return fmt.Errorf("GB300 CC mode: Local SSDs are not ready: %w", err)
 		}
 	}
@@ -197,6 +202,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		LaunchSpec:       launchSpec,
 		Logger:           logger,
 		SerialConsole:    serialConsole,
+		Shutdown:         shutdown,
 	})
 	if err != nil {
 		return err
@@ -204,6 +210,20 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	defer r.Close(ctx)
 
 	return r.Run(ctx)
+}
+
+// cancelOnClose returns a copy of ctx that is canceled when ch is closed.
+// The caller must call cancel to release the resources of the copy.
+func cancelOnClose(ctx context.Context, ch <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-ch:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 func initTPM(launchSpec spec.LaunchSpec, logger logging.Logger) (io.ReadWriteCloser, error) {
