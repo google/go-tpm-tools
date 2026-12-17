@@ -14,7 +14,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path"
 	"strconv"
 	"strings"
@@ -663,7 +662,8 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 	defer r.deleteTask(ctx, task)
 
-	r.enableGracefulShutdown(ctx, task)
+	shutdown := hostShutdown(ctx, r.launchSpec.Hardened, r.powerButton, r.logger)
+	r.enableGracefulShutdown(ctx, shutdown, task)
 
 	// Opening ports.
 	// Workload-requested ports are in the image config, and the container IP address can be obtained after the CNI setup.
@@ -741,39 +741,12 @@ type taskSignaler interface {
 	Kill(ctx context.Context, sig syscall.Signal, opts ...containerd.KillOpts) error
 }
 
-func (r *ContainerRunner) enableGracefulShutdown(ctx context.Context, task taskSignaler) {
-	// In a hardened image, the launcher monitors the power button to signal a shutdown.
-	if r.launchSpec.Hardened {
-		// May be nil if listener initialization failed, which is not critical and is logged at that time.
-		if r.powerButton != nil {
-			go func() {
-				err := r.powerButton.waitForShutdown()
-				// Upon an error, we do not send SIGTERM to the task.
-				if err != nil {
-					if !errors.Is(err, os.ErrClosed) {
-						r.logger.Error(err.Error())
-					}
-					return
-				}
-				if err = task.Kill(ctx, syscall.SIGTERM); err != nil {
-					r.logger.Error(err.Error())
-				}
-			}()
-		}
-		return
-	}
-
-	// In a debug image, the launcher relays SIGTERM from logind to the container.
+// enableGracefulShutdown sends SIGTERM to the task when shutdown is closed.
+func (r *ContainerRunner) enableGracefulShutdown(ctx context.Context, shutdown <-chan struct{}, task taskSignaler) {
 	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGTERM)
-		defer signal.Stop(sig)
-
 		select {
 		case <-ctx.Done():
-			return
-		case s := <-sig:
-			r.logger.Info("received a signal", "sig", s)
+		case <-shutdown:
 			if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
 				r.logger.Error(err.Error())
 			}

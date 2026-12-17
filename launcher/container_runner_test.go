@@ -1753,76 +1753,50 @@ func (f *fakeSignaler) Kill(_ context.Context, sig syscall.Signal, _ ...containe
 	return nil
 }
 
-func TestEnableGracefulShutdown_DispatchesSigtermOnPowerEvent(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
-	signaler := &fakeSignaler{
-		sig: make(chan syscall.Signal, 1),
-	}
-
-	runner := &ContainerRunner{
-		launchSpec: spec.LaunchSpec{Hardened: true},
-		powerButton: &powerButtonListener{
-			file:   pr,
-			logger: logging.SimpleLogger(),
-		},
-		logger: logging.SimpleLogger(),
-	}
-
-	runner.enableGracefulShutdown(t.Context(), signaler)
-
-	// Send power button press event (64-bit EV_KEY, KEY_POWER, value=1)
-	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
-		t.Fatalf("failed to write power event: %v", err)
-	}
-
-	select {
-	case sig := <-signaler.sig:
-		if sig != syscall.SIGTERM {
-			t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
+func TestEnableGracefulShutdown_SendsSigtermOnShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		signaler := &fakeSignaler{
+			sig: make(chan syscall.Signal, 1),
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for signaler.Kill(SIGTERM) to be called")
-	}
+		runner := &ContainerRunner{logger: logging.SimpleLogger()}
+		shutdown := make(chan struct{})
+		close(shutdown)
+
+		runner.enableGracefulShutdown(t.Context(), shutdown, signaler)
+		synctest.Wait()
+
+		select {
+		case sig := <-signaler.sig:
+			if sig != syscall.SIGTERM {
+				t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
+			}
+		default:
+			t.Error("signaler.Kill() was not called, want SIGTERM")
+		}
+	})
 }
 
-func TestEnableGracefulShutdown_DebugModeContextCancelExits(t *testing.T) {
-	signaler := &fakeSignaler{
-		sig: make(chan syscall.Signal, 1),
-	}
+func TestEnableGracefulShutdown_NoSigtermAfterContextCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		signaler := &fakeSignaler{
+			sig: make(chan syscall.Signal, 1),
+		}
+		runner := &ContainerRunner{logger: logging.SimpleLogger()}
+		ctx, cancel := context.WithCancel(t.Context())
+		shutdown := make(chan struct{})
+		runner.enableGracefulShutdown(ctx, shutdown, signaler)
 
-	runner := &ContainerRunner{
-		launchSpec: spec.LaunchSpec{Hardened: false},
-		logger:     logging.SimpleLogger(),
-	}
+		cancel()
+		synctest.Wait()
+		close(shutdown)
+		synctest.Wait()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	runner.enableGracefulShutdown(ctx, signaler)
-
-	// Canceling context causes the debug mode signal relay goroutine to exit on <-ctx.Done().
-	cancel()
-
-	select {
-	case sig := <-signaler.sig:
-		t.Fatalf("signaler.Kill() called unexpectedly on cancel with signal = %v", sig)
-	default:
-	}
-}
-
-func TestEnableGracefulShutdown_NilPowerButtonDoesNotPanic(t *testing.T) {
-	signaler := &fakeSignaler{
-		sig: make(chan syscall.Signal, 1),
-	}
-	runner := &ContainerRunner{
-		launchSpec:  spec.LaunchSpec{Hardened: true},
-		powerButton: nil,
-		logger:      logging.SimpleLogger(),
-	}
-
-	// Should safely no-op without panicking
-	runner.enableGracefulShutdown(t.Context(), signaler)
+		select {
+		case sig := <-signaler.sig:
+			t.Errorf("signaler.Kill() received signal = %v, want no signal", sig)
+		default:
+		}
+	})
 }
 
 func TestBuildPortRules(t *testing.T) {

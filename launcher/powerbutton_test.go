@@ -205,6 +205,36 @@ func TestWaitForShutdown_NilFileReturnsError(t *testing.T) {
 	}
 }
 
+func TestHostShutdown_HardenedClosesOnPowerButtonPress(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	powerButton := &powerButtonListener{
+		file:   pr,
+		logger: logging.SimpleLogger(),
+	}
+
+	shutdown := hostShutdown(t.Context(), true, powerButton, logging.SimpleLogger())
+
+	if _, err := pw.Write(encodeEvent64(evKey, keyPower, 1)); err != nil {
+		t.Fatalf("failed to write power event: %v", err)
+	}
+	select {
+	case <-shutdown:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the shutdown channel to close")
+	}
+}
+
+func TestHostShutdown_HardenedWithoutPowerButtonStaysOpen(t *testing.T) {
+	shutdown := hostShutdown(t.Context(), true, nil, logging.SimpleLogger())
+
+	select {
+	case <-shutdown:
+		t.Error("shutdown channel is closed, want open")
+	default:
+	}
+}
 
 func TestParseProcDevices_Found(t *testing.T) {
 	content := `I: Bus=0019 Vendor=0000 Product=0001 Version=0000
