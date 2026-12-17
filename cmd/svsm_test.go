@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -263,7 +264,7 @@ func makeFakeConfigfs(reportData []byte, ekPub []byte, vmpl int, measurement []b
 	return configfs
 }
 
-func makeFakeCerts() ([]byte, error) {
+var cachedFakeCerts = sync.OnceValues(func() ([]byte, error) {
 	b := &sgtest.AmdSignerBuilder{
 		Extras: map[string][]byte{sabi.ExtraPlatformInfoGUID: []byte("test")},
 	}
@@ -276,6 +277,14 @@ func makeFakeCerts() ([]byte, error) {
 		return nil, fmt.Errorf("failed to serialize test cert chain: %v", err)
 	}
 	return certBytes, nil
+})
+
+func makeFakeCerts() ([]byte, error) {
+	certs, err := cachedFakeCerts()
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(certs), nil
 }
 
 func readFS(reportData []byte, ekPub []byte, vmpl int, measurement []byte, certs []byte) func(*faketsm.ReportEntry, string) ([]byte, error) {

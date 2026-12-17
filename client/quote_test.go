@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/google/go-attestation/attest"
@@ -150,5 +151,12 @@ func TestAttest(t *testing.T) {
 			}
 		})
 
+	}
+}
+
+func TestAttestEmptyNonce(t *testing.T) {
+	const wantErr = "provided nonce must not be empty"
+	if _, err := (&client.Key{}).Attest(client.AttestOpts{}); err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Errorf("Attest(empty nonce) = %v, want error containing %q", err, wantErr)
 	}
 }
