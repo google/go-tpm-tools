@@ -6,12 +6,14 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 type testLogger struct {
@@ -157,8 +159,129 @@ func TestWaitForReadyOverSocket(t *testing.T) {
 		go gs.Serve(lis)
 	}()
 
-	if err := WaitForReady(t.Context(), sock, 10*time.Second, 10*time.Millisecond, &testLogger{}); err != nil {
+	if err := WaitForReady(t.Context(), sock, 10*time.Second, 10*time.Millisecond, &testLogger{}, (&net.Dialer{}).DialContext); err != nil {
 		t.Fatalf("WaitForReady() = %v, want nil", err)
+	}
+}
+
+// startBufconnServer starts an isolated in-memory gRPC server that reports READY.
+func startBufconnServer(t *testing.T) *bufconn.Listener {
+	t.Helper()
+	lis := bufconn.Listen(1024 * 1024)
+	gs := grpc.NewServer()
+	gpumanagerpb.RegisterGpuManagerServiceServer(gs, fakeServer{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = gs.Serve(lis)
+	}()
+	t.Cleanup(func() {
+		gs.Stop()
+		<-done
+	})
+	return lis
+}
+
+func TestWaitForReadyWithDialer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lis := startBufconnServer(t)
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}
+		if err := WaitForReady(t.Context(), "/gpu-manager.sock", time.Minute, time.Second, &testLogger{}, dial); err != nil {
+			t.Fatalf("WaitForReady() = %v, want nil", err)
+		}
+	})
+}
+
+func TestWaitForReadyCapsReconnectDelay(t *testing.T) {
+	testCases := []struct {
+		name         string
+		pollInterval time.Duration
+		reject       int32
+		timeout      time.Duration
+	}{
+		{
+			// 10 failures at uncapped default backoff (1s base, 1.6x, 120s max)
+			// take >= 145s at 0.8x min jitter. Capped at 5s, <= 48s at max jitter.
+			name:         "caps max delay at poll interval",
+			pollInterval: 5 * time.Second,
+			reject:       10,
+			timeout:      2 * time.Minute,
+		},
+		{
+			// 1 failure at uncapped 1s base delay waits 1s (no jitter on retry 0).
+			// Capped at 100ms, the retry and next poll finish in at most 200ms.
+			name:         "caps base delay below 1s",
+			pollInterval: 100 * time.Millisecond,
+			reject:       1,
+			timeout:      500 * time.Millisecond,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lis := startBufconnServer(t)
+				var attempts atomic.Int32
+				dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+					if attempts.Add(1) <= tc.reject {
+						return nil, errors.New("socket not ready")
+					}
+					return lis.DialContext(ctx)
+				}
+				if err := WaitForReady(t.Context(), "/gpu-manager.sock", tc.timeout, tc.pollInterval, &testLogger{}, dial); err != nil {
+					t.Fatalf("WaitForReady() = %v, want nil", err)
+				}
+			})
+		})
+	}
+}
+
+func TestWaitForReadyPreservesMinConnectTimeout(t *testing.T) {
+	type dialResult struct {
+		elapsed time.Duration
+		err     error
+	}
+	synctest.Test(t, func(t *testing.T) {
+		lis := startBufconnServer(t)
+		var attempts atomic.Int32
+		firstDial := make(chan dialResult, 1)
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if attempts.Add(1) == 1 {
+				start := time.Now()
+				<-ctx.Done()
+				res := dialResult{elapsed: time.Since(start), err: ctx.Err()}
+				firstDial <- res
+				return nil, res.err
+			}
+			return lis.DialContext(ctx)
+		}
+		if err := WaitForReady(t.Context(), "/gpu-manager.sock", 2*time.Minute, time.Second, &testLogger{}, dial); err != nil {
+			t.Fatalf("WaitForReady() = %v, want nil", err)
+		}
+		got := <-firstDial
+		if !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Errorf("first dial err = %v, want %v", got.err, context.DeadlineExceeded)
+		}
+		if got.elapsed != minConnectTimeout {
+			t.Errorf("first dial elapsed = %v, want %v", got.elapsed, minConnectTimeout)
+		}
+	})
+}
+
+func TestWaitForReadyRejectsNonPositivePollInterval(t *testing.T) {
+	for _, pollInterval := range []time.Duration{0, -time.Second} {
+		t.Run(pollInterval.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lis := startBufconnServer(t)
+				dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return lis.DialContext(ctx)
+				}
+				if err := WaitForReady(t.Context(), "/gpu-manager.sock", 5*time.Second, pollInterval, &testLogger{}, dial); err == nil {
+					t.Errorf("WaitForReady(pollInterval=%v) = nil, want error", pollInterval)
+				}
+			})
+		})
 	}
 }
 
