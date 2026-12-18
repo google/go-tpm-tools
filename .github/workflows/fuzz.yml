@@ -16,6 +16,8 @@ jobs:
       matrix:
         include:
           - pkg: ./quote
+            target: FuzzVerify
+          - pkg: ./quote
             target: FuzzVerifySignature
           - pkg: ./server
             target: FuzzVerifyAttestation
