@@ -5,6 +5,7 @@ package gpumanager
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
@@ -41,8 +42,15 @@ type healthzFunc func(ctx context.Context) (*gpumanagerpb.GetHealthzResponse, er
 //
 // The socket may not exist yet when this is called, since gpu-manager starts
 // in parallel with the launcher; connection errors are retried until timeout.
-func WaitForReady(ctx context.Context, socketPath string, timeout, pollInterval time.Duration, logger Logger) error {
-	conn, err := grpc.NewClient("unix://"+socketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+// dial is called with network "unix" and socketPath to open each connection;
+// callers normally pass (&net.Dialer{}).DialContext.
+func WaitForReady(ctx context.Context, socketPath string, timeout, pollInterval time.Duration, logger Logger, dial func(ctx context.Context, network, addr string) (net.Conn, error)) error {
+	conn, err := grpc.NewClient("unix://"+socketPath,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return dial(ctx, "unix", socketPath)
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to create gpu-manager client for %s: %w", socketPath, err)
 	}
