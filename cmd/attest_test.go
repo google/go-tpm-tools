@@ -61,8 +61,6 @@ func GCEAKTemplateRSA() tpm2.Public {
 	}
 }
 
-// Need to call tpm2.NVUndefinespace on the handle with authHandle tpm2.HandlePlatform.
-// e.g defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(client.GceAKTemplateNVIndexRSA))
 func setGCEAKTemplate(tb testing.TB, rwc io.ReadWriteCloser, algo string, data []byte) error {
 	// Since this mutates the TPM, any tests using real TPMs must skip.
 	test.SkipForRealTPM(tb)
@@ -260,7 +258,6 @@ func TestAttestWithGCEAK(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[op.keyAlgo]))
 
 			var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
 			mock, err := util.NewMetadataServer(dummyInstance)
