@@ -58,10 +58,13 @@ type tokenOptions struct {
 	OutputPath       string
 	CloudLog         bool
 	TEETechnology    string
-	MDSClient        *metadata.Client
-	HTTPClient       *http.Client
-	CloudLogClient   *logging.Client
-	Debug            io.Writer
+}
+
+// tokenClients holds the service clients used by runToken.
+type tokenClients struct {
+	http     *http.Client     // required
+	mds      *metadata.Client // defaults to metadata.NewClient(nil)
+	cloudLog *logging.Client  // defaults to a new client when CloudLog is true
 }
 
 // addTokenFlags registers the token flags on cmd.
@@ -184,9 +187,8 @@ The OIDC token includes claims regarding the GCE VM, which is verified by Attest
 			if err != nil {
 				return fmt.Errorf("creating HTTP client: %w", err)
 			}
-			opts.Debug = o.debugOutput()
-			opts.HTTPClient = httpClient
-			token, err := runToken(cmd.Context(), rwc, opts)
+			clients := tokenClients{http: httpClient}
+			token, err := runToken(cmd.Context(), rwc, clients, o.debugOutput(), opts)
 			if err != nil {
 				return err
 			}
@@ -211,8 +213,7 @@ The OIDC token includes claims regarding the GCE VM, which is verified by Attest
 }
 
 // runToken retrieves an OIDC claims token from the verification service using the provided TPM.
-func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte, error) {
-	debug := opts.Debug
+func runToken(ctx context.Context, rwc io.ReadWriter, clients tokenClients, debug io.Writer, opts tokenOptions) ([]byte, error) {
 	if debug == nil {
 		debug = io.Discard
 	}
@@ -222,26 +223,26 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 	if opts.KeyAlgo == tpm2.AlgUnknown {
 		opts.KeyAlgo = tpm2.AlgRSA
 	}
-	if opts.MDSClient == nil {
-		opts.MDSClient = metadata.NewClient(nil)
+	if clients.mds == nil {
+		clients.mds = metadata.NewClient(nil)
 	}
-	if opts.HTTPClient == nil {
+	if clients.http == nil {
 		return nil, errors.New("missing HTTP client")
 	}
 
 	fmt.Fprintf(debug, "Attestation Address is set to %s\n", opts.VerifierEndpoint)
 
-	region, err := util.GetRegion(opts.MDSClient)
+	region, err := util.GetRegion(clients.mds)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch Region from MDS, the tool is probably not running in a GCE VM: %w", err)
 	}
 
-	projectID, err := opts.MDSClient.ProjectIDWithContext(ctx)
+	projectID, err := clients.mds.ProjectIDWithContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve ProjectID from MDS: %w", err)
 	}
 
-	verifierClient, err := util.NewRESTClient(ctx, opts.VerifierEndpoint, projectID, region, option.WithHTTPClient(opts.HTTPClient))
+	verifierClient, err := util.NewRESTClient(ctx, opts.VerifierEndpoint, projectID, region, option.WithHTTPClient(clients.http))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create REST verifier client: %w", err)
 	}
@@ -260,8 +261,8 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		if opts.Audience == "" {
 			return nil, errors.New("cloud logging requires the --audience flag")
 		}
-		if opts.CloudLogClient != nil {
-			cloudLogger = opts.CloudLogClient.Logger(toolName)
+		if clients.cloudLog != nil {
+			cloudLogger = clients.cloudLog.Logger(toolName)
 		} else {
 			cloudLogClient, err := logging.NewClient(ctx, projectID)
 			if err != nil {
@@ -280,7 +281,7 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		return nil, err
 	}
 
-	principalTokens, err := util.PrincipalFetcher(challenge.Name, opts.MDSClient)
+	principalTokens, err := util.PrincipalFetcher(challenge.Name, clients.mds)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get principal tokens: %w", err)
 	}
@@ -318,17 +319,17 @@ func runToken(ctx context.Context, rwc io.ReadWriter, opts tokenOptions) ([]byte
 		if attestation.GetTdxAttestation() != nil {
 			fmt.Fprintln(debug, "Using Explicit TDCCELAttestation Path (ACPI tables)")
 
-			zone, err := opts.MDSClient.ZoneWithContext(ctx)
+			zone, err := clients.mds.ZoneWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch zone from MDS: %w", err)
 			}
 
-			projectNumber, err := opts.MDSClient.NumericProjectIDWithContext(ctx)
+			projectNumber, err := clients.mds.NumericProjectIDWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to retrieve project number from MDS: %w", err)
 			}
 
-			instanceID, err := opts.MDSClient.InstanceIDWithContext(ctx)
+			instanceID, err := clients.mds.InstanceIDWithContext(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to retrieve instance ID from MDS: %w", err)
 			}
