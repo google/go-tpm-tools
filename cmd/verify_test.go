@@ -60,6 +60,7 @@ func TestVerifyNonceFail(t *testing.T) {
 }
 
 func TestVerifyWithGCEAK(t *testing.T) {
+	test.SkipForRealTPM(t)
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
 
