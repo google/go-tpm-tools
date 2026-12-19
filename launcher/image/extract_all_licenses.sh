@@ -64,12 +64,15 @@ if [ -f "${GO_DIR}/go.mod" ] || ls "${GO_DIR}"/*.go &>/dev/null; then
   GO_TMP="${OUTPUT_DIR}/_go_staging"
   mkdir -p "${GO_TMP}"
   if command -v go-licenses &>/dev/null; then
-    (cd "${GO_DIR}" && go-licenses save ./... --save_path="${GO_TMP}" --force 2>/dev/null) || true
+    (cd "${GO_DIR}" && go-licenses save ./... --save_path="${GO_TMP}" --force)
   elif command -v go &>/dev/null; then
-    (cd "${GO_DIR}" && go run github.com/google/go-licenses@v1.6.0 save ./... --save_path="${GO_TMP}" --force 2>/dev/null) || true
+    (cd "${GO_DIR}" && go run github.com/google/go-licenses@v1.6.0 save ./... --save_path="${GO_TMP}" --force)
+  else
+    echo "Error: neither go-licenses nor go is installed" >&2
+    exit 1
   fi
   if [ -d "${GO_TMP}" ]; then
-    cp -r "${GO_TMP}"/* "${OUTPUT_DIR}/" 2>/dev/null || true
+    cp -r "${GO_TMP}"/* "${OUTPUT_DIR}/"
     rm -rf "${GO_TMP}"
   fi
 else
