@@ -21,6 +21,16 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+func startFakeAttestationServer(t *testing.T) *util.MockAttestationServer {
+	t.Helper()
+	server, err := util.NewMockAttestationServer()
+	if err != nil {
+		t.Fatalf("util.NewMockAttestationServer() failed: %v", err)
+	}
+	t.Cleanup(server.Stop)
+	return server
+}
+
 func TestTokenWithGCEAK(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
@@ -54,17 +64,8 @@ func TestTokenWithGCEAK(t *testing.T) {
 	for _, op := range tests {
 		t.Run(op.name, func(t *testing.T) {
 			var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-			mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-			if err != nil {
-				t.Error(err)
-			}
-			defer mockMdsServer.Stop()
-
-			mockAttestationServer, err := util.NewMockAttestationServer()
-			if err != nil {
-				t.Error(err)
-			}
-			defer mockAttestationServer.Stop()
+			startFakeMetadataServer(t, dummyMetaInstance)
+			attestationServer := startFakeAttestationServer(t)
 
 			mockCloudLoggingServerAddress, err := newMockCloudLoggingServer()
 			if err != nil {
@@ -83,10 +84,10 @@ func TestTokenWithGCEAK(t *testing.T) {
 
 			opts := tokenOptions{
 				KeyAlgo:          op.algo,
-				VerifierEndpoint: mockAttestationServer.Server.URL,
+				VerifierEndpoint: attestationServer.Server.URL,
 				CloudLog:         true,
 				Audience:         util.FakeCustomAudience,
-				HTTPClient:       mockAttestationServer.Server.Client(),
+				HTTPClient:       attestationServer.Server.Client(),
 				CloudLogClient:   cloudLogClient,
 			}
 
@@ -133,23 +134,14 @@ func TestCopiedCustomEventLogFile(t *testing.T) {
 	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
 
 	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockMdsServer.Stop()
-
-	mockAttestationServer, err := util.NewMockAttestationServer()
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockAttestationServer.Stop()
+	startFakeMetadataServer(t, dummyMetaInstance)
+	attestationServer := startFakeAttestationServer(t)
 
 	opts := tokenOptions{
 		KeyAlgo:          tpm2.AlgRSA,
-		VerifierEndpoint: mockAttestationServer.Server.URL,
+		VerifierEndpoint: attestationServer.Server.URL,
 		EventLog:         test.Cos85AmdSevEventLog,
-		HTTPClient:       mockAttestationServer.Server.Client(),
+		HTTPClient:       attestationServer.Server.Client(),
 	}
 
 	token, err := runToken(context.Background(), rwc, opts)
@@ -267,21 +259,12 @@ func TestTokenCmdOutputPath(t *testing.T) {
 	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
 
 	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockMdsServer.Stop()
-
-	mockAttestationServer, err := util.NewMockAttestationServer()
-	if err != nil {
-		t.Error(err)
-	}
-	defer mockAttestationServer.Stop()
+	startFakeMetadataServer(t, dummyMetaInstance)
+	attestationServer := startFakeAttestationServer(t)
 
 	outPath := filepath.Join(t.TempDir(), "token.txt")
-	root := newGotpmCmd(testTPM(rwc), testHTTPClient(mockAttestationServer.Server.Client()))
-	args := []string{"token", "--verifier-endpoint", mockAttestationServer.Server.URL, "--output", outPath}
+	root := newGotpmCmd(testTPM(rwc), testHTTPClient(attestationServer.Server.Client()))
+	args := []string{"token", "--verifier-endpoint", attestationServer.Server.URL, "--output", outPath}
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("Execute(%q) = %v, want nil", args, err)
