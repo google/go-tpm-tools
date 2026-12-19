@@ -1,7 +1,6 @@
 substitutions:
   '_ACOS_BUCKET_NAME': ''
   '_BASE_IMAGE': ''
-  '_BASE_IMAGE_GUEST_OS_FEATURES': ''
   '_BASE_IMAGE_PROJECT': ''
   '_BASE_IMAGE_SHA256': ''
   '_BUCKET_NAME': ''
@@ -267,14 +266,12 @@ steps:
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'CreateGCEImage'
     waitFor: ['UploadToGCS']
+    env:
+      - 'GUEST_OS_FEATURES=${_BASE_IMAGE_GUEST_OS_FEATURES}'
     entrypoint: 'sh'
     args:
       - '-c'
       - |
-        FEATURES="${_BASE_IMAGE_GUEST_OS_FEATURES}"
-        if [ -z "$$FEATURES" ]; then
-          FEATURES="UEFI_COMPATIBLE"
-        fi
         if gcloud compute images describe ${_OUTPUT_IMAGE_NAME} > /dev/null 2>&1; then
           echo "Result image ${_OUTPUT_IMAGE_NAME} already exists in project. Exiting."
           exit 0
@@ -282,7 +279,7 @@ steps:
         gcloud compute images create ${_OUTPUT_IMAGE_NAME} \
           --family=${_OUTPUT_IMAGE_FAMILY} \
           --source-uri=gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}.tar.gz \
-          --guest-os-features="$$FEATURES"
+          --guest-os-features="$$GUEST_OS_FEATURES"
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'CopyImageToACOSBucket'
     waitFor: ['TarOutputImage', 'ExtractWorkloadLicenses']
