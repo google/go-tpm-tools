@@ -21,24 +21,80 @@ substitutions:
   '_ITA_API_KEY': 'fake-key'
   '_BUILD_SERVICE_ACCOUNT': ''
   '_VM_SERVICE_ACCOUNT': ''
+  '_SKIP_UNAFFECTED': 'true'
 
 
 steps:
-- name: 'gcr.io/cloud-builders/curl'
-  id: DownloadGoogleRoots
+# Keep this pinned golang digest in sync with LauncherCompile below so Cloud
+# Build pulls the toolchain image once and shares /go/pkg/mod across both steps.
+- name: golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af
+  id: CheckAffected
   waitFor: ['-']
-  args: ['-sSL', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
+  volumes:
+  - name: 'go-mod'
+    path: '/go/pkg/mod'
+  script: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -f /workspace/.skip-image-build
+    if [[ "${_SKIP_UNAFFECTED}" != "true" && "${_SKIP_UNAFFECTED}" != "false" ]]; then
+      echo "_SKIP_UNAFFECTED must be 'true' or 'false', got '${_SKIP_UNAFFECTED}'" >&2
+      exit 1
+    fi
+    if [[ "${_SKIP_UNAFFECTED}" != "true" ]]; then
+      echo "Skipping disabled (_SKIP_UNAFFECTED=${_SKIP_UNAFFECTED}); running full build."
+      exit 0
+    fi
+    if [[ "${PROJECT_ID}" == "confidential-space-images-dev" ]]; then
+      echo "Skipping disabled in confidential-space-images-dev; running full build."
+      exit 0
+    fi
+    if [[ -n "${_BC_ACOS_BUCKET}" || -n "${_LOUHI_TRIGGER_TOPIC}" ]]; then
+      echo "Skipping disabled when _BC_ACOS_BUCKET or _LOUHI_TRIGGER_TOPIC is set; running full build."
+      exit 0
+    fi
+    if [[ -z "${_PR_NUMBER:-}" || -z "${_BASE_BRANCH:-}" || -z "${COMMIT_SHA:-}" ]]; then
+      echo "Not a PR build (_PR_NUMBER, _BASE_BRANCH, or COMMIT_SHA unset); running full build."
+      exit 0
+    fi
+    repo_full_name="${REPO_FULL_NAME:-google/go-tpm-tools}"
+    if [[ ! "${repo_full_name}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ || "${repo_full_name}" == *".."* ]]; then
+      echo "Warning: unexpected REPO_FULL_NAME '${repo_full_name}'; running full build." >&2
+      exit 0
+    fi
+    export GOTOOLCHAIN=auto
+    export GOMODCACHE=/go/pkg/mod
+    cd /workspace/launcher
+    if ! go run ./checkaffected \
+      -repo-dir=/workspace \
+      -repo-url="https://github.com/${repo_full_name}.git" \
+      -base-branch="${_BASE_BRANCH}" \
+      -head-commit="${COMMIT_SHA}" \
+      -skip-file=/workspace/.skip-image-build; then
+      rm -f /workspace/.skip-image-build
+      echo "Warning: checkaffected failed; running full build." >&2
+    fi
+
+- name: 'gcr.io/cloud-builders/gcloud'
+  id: DownloadGoogleRoots
+  waitFor: ['CheckAffected']
+  script: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
+    curl -sSL https://pki.goog/roots.pem -o launcher/image/google_roots.pem
 
 # determine the base image
 - name: 'gcr.io/cloud-builders/gcloud'
   id: BaseImageIdent
-  waitFor: ['-']
+  waitFor: ['CheckAffected']
   env:
   - 'BASE_IMAGE=$_BASE_IMAGE'
   - 'BASE_IMAGE_FAMILY=$_BASE_IMAGE_FAMILY'
   - 'BASE_IMAGE_PROJECT=$_BASE_IMAGE_PROJECT'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     # if BASE_IMAGE is not specified in the substitutions, use the latest image of the image family
     base_image=${BASE_IMAGE}
@@ -59,27 +115,33 @@ steps:
 # We statically link libstdc++ and libgcc to support running on COS 125.
 - name: golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af
   id: LauncherCompile
-  waitFor: ['-']
+  waitFor: ['CheckAffected']
+  volumes:
+  - name: 'go-mod'
+    path: '/go/pkg/mod'
   entrypoint: /bin/bash
   args:
     - -c
     - |
       set -exuo pipefail
+      if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
       cd launcher/launcher
       export GOTOOLCHAIN=auto
+      export GOMODCACHE=/go/pkg/mod
       # Record the toolchain actually used (after any GOTOOLCHAIN switch).
       go version
       go build -o ../image/launcher -ldflags="-extldflags '-Wl,-z,lazy -static-libstdc++ -static-libgcc' -X 'main.BuildCommit=${SHORT_SHA}' -X 'main.prebuiltModulesDigest=${_BASE_IMAGE_GPU_MODULES_SHA256}'"
 
 - name: 'gcr.io/cloud-builders/gcloud'
   id: DownloadExpBinary
-  waitFor: ['-']
+  waitFor: ['CheckAffected']
   env:
   # To update: upload the binary as confidential_space_experiments_<sha256> and change this value.
   - 'EXPERIMENTS_SHA256=26762346ff62fbba886615995a07e5872062656e7d642ff1ad15a4fd5dc80546'
   script: |
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     gcloud storage cp \
       "gs://confidential-space-images_third-party/confidential_space_experiments_${EXPERIMENTS_SHA256}" \
       launcher/image/confidential_space_experiments
@@ -93,6 +155,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     base_image=$(cat /workspace/base_image.txt)
     build_id=$(echo "${base_image}" | sed -E 's/^cos-([a-z]+-)?[0-9]+-//' | tr '-' '.')
     driver_ver=$(sed -n 's/.*NvDriverVer595_112_07 = "\([^"]*\)".*/\1/p' launcher/internal/gpu/config.go)
@@ -115,6 +178,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     base_image=$(cat /workspace/base_image.txt)
     echo "building the debug image: ${OUTPUT_IMAGE_NAME} with the base image: ${base_image}"
@@ -144,6 +208,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     base_image=$(cat /workspace/base_image.txt)
     echo "building the hardened image: ${OUTPUT_IMAGE_NAME} with the base image: ${base_image}"
@@ -175,6 +240,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     echo "building the debug image with BC customizer with the base image: ${_BC_DEBUG_IMAGE}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
@@ -206,6 +272,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     echo "building the hardened image with BC customizer with the base image: ${_BC_BASE_IMAGE}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
@@ -238,6 +305,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     if [ -z "${LOUHI_TRIGGER_TOPIC}" ] || [ -z "${LOUHI_FLOW_ID}" ]; then
       echo "Louhi trigger topic or flow ID not specified. Skipping trigger."
@@ -287,6 +355,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running debug image tests on ${OUTPUT_IMAGE_NAME}"
@@ -302,6 +371,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running real GCA connection test on ${OUTPUT_IMAGE_NAME}"
@@ -317,6 +387,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running real ITA connection test on ${OUTPUT_IMAGE_NAME}"
@@ -333,6 +404,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running debug image tests on ${OUTPUT_IMAGE_NAME}"
@@ -348,6 +420,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running hardened image tests on ${OUTPUT_IMAGE_NAME}"
@@ -363,6 +436,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running hardened image tests on ${OUTPUT_IMAGE_NAME}"
@@ -379,6 +453,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running hardened image ingress network tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
@@ -393,6 +468,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running debug image ingress network tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_ingress_network.yaml --region us-west1 \
@@ -408,6 +484,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running hardened image container signature tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
@@ -422,6 +499,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running debug image container signature tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_discover_signatures.yaml --region us-west1 \
@@ -436,6 +514,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running memory monitoring tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_memory_monitoring.yaml --region us-west1 \
@@ -450,6 +529,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running health monitoring tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_health_monitoring.yaml --region us-west1 \
@@ -464,6 +544,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running ODA and signed container tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_oda_with_signed_container.yaml --region us-west1 \
@@ -480,6 +561,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
 
     cd launcher/image/test
     echo "running gpu driver installation image tests on ${OUTPUT_IMAGE_PREFIX}-hardened-${OUTPUT_IMAGE_SUFFIX}"
@@ -495,6 +577,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running privileged tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=test_privileged.yaml --region us-west1 \
@@ -509,6 +592,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running debug non-root container tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --config=test_nonroot_cloudbuild.yaml --region us-west1 \
@@ -523,6 +607,7 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   script: |
     #!/usr/bin/env bash
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     cd launcher/image/test
     echo "running hardened non-root container tests on ${OUTPUT_IMAGE_NAME}"
     bash /workspace/launcher/submit_build.sh --config=test_nonroot_cloudbuild.yaml --region us-west1 \
@@ -539,6 +624,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     EXTRA_ARGS=()
     if [ -n "${_BUILD_SERVICE_ACCOUNT:-}" ]; then
       EXTRA_ARGS+=(
@@ -566,6 +652,7 @@ steps:
   script: |
     #!/usr/bin/env bash
     set -exuo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
     EXTRA_ARGS=()
     if [ -n "${_BUILD_SERVICE_ACCOUNT:-}" ]; then
       EXTRA_ARGS+=(
@@ -586,24 +673,28 @@ steps:
 - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
   id: MeasureHardenedImage
   waitFor: ['ExportHardenedImage']
-  entrypoint: 'bash'
-  args:
-  - 'launcher/image/measure/measure_and_upload.sh'
-  - 'gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}.tar.gz'
-  - 'hardened'
-  - 'gs://${PROJECT_ID}-rims/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}'
-  - 'sha256'
+  script: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
+    exec bash launcher/image/measure/measure_and_upload.sh \
+      "gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}.tar.gz" \
+      hardened \
+      "gs://${PROJECT_ID}-rims/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}" \
+      sha256
 
 - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
   id: MeasureDebugImage
   waitFor: ['ExportDebugImage']
-  entrypoint: 'bash'
-  args:
-  - 'launcher/image/measure/measure_and_upload.sh'
-  - 'gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}.tar.gz'
-  - 'debug'
-  - 'gs://${PROJECT_ID}-rims/${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}'
-  - 'sha256'
+  script: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f /workspace/.skip-image-build ]; then echo "Skipping (no image inputs changed)."; exit 0; fi
+    exec bash launcher/image/measure/measure_and_upload.sh \
+      "gs://${PROJECT_ID}_raw-images/${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}.tar.gz" \
+      debug \
+      "gs://${PROJECT_ID}-rims/${_OUTPUT_IMAGE_PREFIX}-debug-${_OUTPUT_IMAGE_SUFFIX}" \
+      sha256
 
 options:
   automapSubstitutions: true
