@@ -18,7 +18,7 @@ substitutions:
   '_BC_DEBUG_IMAGE': 'cos-bcdbg-guest-125-19216-903-43'
   '_BC_DEBUG_IMAGE_SHA256': 'f3b6f0f8d192d9a061c5e547ac6b5d9b8354a8f14474e212baa11ae78dd3b49b'
   '_BC_DEBUG_IMAGE_GUEST_OS_FEATURES': 'GVNIC,IDPF,SEV_CAPABLE,SEV_LIVE_MIGRATABLE,SEV_LIVE_MIGRATABLE_V2,SEV_SNP_CAPABLE,SNP_SVSM_CAPABLE,TDX_CAPABLE,UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE'
-  '_WSD_CONTAINER_IMAGE_REF': 'us-docker.pkg.dev/confidential-space-images-dev/key-protection-module-images/key-protection-module:48d5ea8'
+  '_WSD_CONTAINER_IMAGE_REF': 'us-docker.pkg.dev/confidential-space-images-dev/key-protection-module-images/key-protection-module:48d5ea8@sha256:093683fb577b1cc56b5eb280e037257065ee6134ed371882ba8ecb4f1ecaaf0d'
   '_POLLING_INTERVAL': '10'
   '_ITA_API_KEY': 'fake-key'
   '_BUILD_SERVICE_ACCOUNT': ''
