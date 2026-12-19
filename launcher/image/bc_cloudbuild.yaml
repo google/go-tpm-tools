@@ -139,7 +139,7 @@ steps:
         if ! gcloud storage cp "gs://cos-tools/$${VERSION}/$${TARGET}/vmlinux" ./vmlinux; then
           gcloud storage cp "gs://cos-infra-prod-artifacts-official/$${TARGET}-release/R$${MILESTONE}-$${VERSION}/vmlinux" ./vmlinux
         fi
-  - name: 'gcr.io/cos-cloud/oem-preloader:v20260529'
+  - name: 'gcr.io/cos-cloud/oem-preloader:v20260529@sha256:0a1d37c19434675db552002323187a62974884484668ead1938da8488100f599'
     id: 'RunOEMPreloader'
     waitFor: ['ExtractRawImage', 'PrepareOEMInstallDir', 'DownloadVmlinux']
     env:
@@ -243,7 +243,7 @@ steps:
            'cp',
            './out_image.tar.gz',
            'gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}.tar.gz']
-  - name: 'golang:1.26.10-bookworm'
+  - name: 'golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af'
     id: 'ExtractWorkloadLicenses'
     waitFor: ['-']
     entrypoint: 'bash'
