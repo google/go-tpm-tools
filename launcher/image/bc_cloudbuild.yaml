@@ -273,7 +273,8 @@ steps:
       - |
         FEATURES="${_BASE_IMAGE_GUEST_OS_FEATURES}"
         if [ -z "$$FEATURES" ]; then
-          FEATURES="UEFI_COMPATIBLE"
+          echo "_BASE_IMAGE_GUEST_OS_FEATURES is empty" >&2
+          exit 1
         fi
         if gcloud compute images describe ${_OUTPUT_IMAGE_NAME} > /dev/null 2>&1; then
           echo "Result image ${_OUTPUT_IMAGE_NAME} already exists in project. Exiting."
