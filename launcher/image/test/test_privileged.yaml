@@ -59,7 +59,6 @@ steps:
     set -euo pipefail
     source util/read_serial.sh
 
-    sleep 45
     SERIAL_OUTPUT=$(read_serial ${_VM_NAME_PREFIX}-${BUILD_ID}-privileged ${_ZONE})
     if echo $SERIAL_OUTPUT | grep -q "=ep"
     then
@@ -89,7 +88,6 @@ steps:
     set -euo pipefail
     source util/read_serial.sh
 
-    sleep 45
     SERIAL_OUTPUT=$(read_serial ${_VM_NAME_PREFIX}-${BUILD_ID}-cgroupsdenied ${_ZONE})
     if echo $SERIAL_OUTPUT | grep -q "cgroups usage is not allowed"
     then
@@ -111,7 +109,6 @@ steps:
     set -euo pipefail
     source util/read_serial.sh
 
-    sleep 45
     SERIAL_OUTPUT=$(read_serial ${_VM_NAME_PREFIX}-${BUILD_ID}-capsdenied ${_ZONE})
     if echo $SERIAL_OUTPUT | grep -q "additional capabilities are not allowed"
     then
