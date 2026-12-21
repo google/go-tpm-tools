@@ -30,6 +30,7 @@ type Key struct {
 	name    tpm2.Name
 	session Session
 	cert    *x509.Certificate
+	CertReadErr error
 }
 
 // EndorsementKeyRSA generates and loads a key from DefaultEKTemplateRSA.
@@ -520,9 +521,11 @@ func (k *Key) SetCert(cert *x509.Certificate) error {
 // certificate read from NVRAM is either malformed or does not match the key, we
 // return an error.
 func (k *Key) trySetCertificateFromNvram(index uint32) error {
-	certASN1, err := tpm2.NVReadEx(k.rw, tpmutil.Handle(index), tpm2.HandleOwner, "", 0)
-	if err != nil {
+	var certASN1 []byte
+	certASN1, k.CertReadErr = tpm2.NVReadEx(k.rw, tpmutil.Handle(index), tpm2.HandleOwner, "", 0)
+	if k.CertReadErr != nil {
 		// Either the cert data is missing, or we are not allowed to read it
+		// Nonblocking, so do not return an error, caller can check k.certReadErr for further inspection.
 		return nil
 	}
 	x509Cert, err := x509.ParseCertificate(certASN1)
