@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"cos.googlesource.com/cos/tools.git/src/cmd/cos_gpu_installer/deviceinfo"
 	"github.com/cenkalti/backoff/v4"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 )
@@ -22,17 +23,18 @@ const (
 	artifactsHostDir       = "/var/lib/nvidia-artifacts"
 	artifactsBaseURL       = "https://storage.googleapis.com"
 	osReleasePath          = "/etc/os-release"
-	prebuiltModulesFile    = "nvidia-drivers-" + NvDriverVer595_112_07 + ".tgz"
 	driverVersionsFile     = "gpu_driver_versions.bin"
 	downloadAttemptTimeout = 5 * time.Minute
 	downloadMaxRetries     = 3
 )
 
-func installerArgs() []string {
+func installerArgs(gpuType deviceinfo.GPUType, driverVersion string) []string {
 	return []string{
 		"/cos-gpu-installer",
 		"install",
-		fmt.Sprintf("-version=%s", NvDriverVer595_112_07),
+		fmt.Sprintf("-version=%s", driverVersion),
+		fmt.Sprintf("-target-gpu=%s", gpuType.String()),
+		"-force-fallback=false",
 		fmt.Sprintf("-host-dir=%s", InstallationHostDir),
 		"--no-verify",
 		fmt.Sprintf("-local-artifacts-dir=%s", path.Join("/root", artifactsHostDir)),
@@ -76,22 +78,28 @@ func retryDownload(ctx context.Context, logger logging.Logger, name string, atte
 	return backoff.RetryNotify(op, backoff.WithContext(newBackoff(), ctx), notify)
 }
 
-func stageArtifacts(ctx context.Context, client *http.Client, logger logging.Logger, dir, baseURL, buildID, runfileDigest, prebuiltModulesDigest string, attemptTimeout time.Duration, newBackoff func() backoff.BackOff) error {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+func stageArtifacts(ctx context.Context, client *http.Client, logger logging.Logger, dir, baseURL, buildID string, cfg driverConfig, attemptTimeout time.Duration, newBackoff func() backoff.BackOff) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to clean %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
 	cosTools := fmt.Sprintf("%s/cos-tools/%s/lakitu", baseURL, buildID)
-	if err := retryDownload(ctx, logger, NvDriverVer595_112_07Runfile, attemptTimeout, newBackoff, func(ctx context.Context) error {
-		return downloadVerify(ctx, client, fmt.Sprintf("%s/cos-nvidia-gpu-drivers/%s", baseURL, NvDriverVer595_112_07Runfile), filepath.Join(dir, NvDriverVer595_112_07Runfile), runfileDigest)
+	if err := retryDownload(ctx, logger, cfg.runfile, attemptTimeout, newBackoff, func(ctx context.Context) error {
+		return downloadVerify(ctx, client, fmt.Sprintf("%s/cos-nvidia-gpu-drivers/%s", baseURL, cfg.runfile), filepath.Join(dir, cfg.runfile), cfg.runfileDigest)
 	}); err != nil {
 		return err
 	}
-	if err := retryDownload(ctx, logger, prebuiltModulesFile, attemptTimeout, newBackoff, func(ctx context.Context) error {
-		return downloadVerify(ctx, client, fmt.Sprintf("%s/%s", cosTools, prebuiltModulesFile), filepath.Join(dir, prebuiltModulesFile), prebuiltModulesDigest)
+	if err := retryDownload(ctx, logger, cfg.prebuiltFile, attemptTimeout, newBackoff, func(ctx context.Context) error {
+		return downloadVerify(ctx, client, fmt.Sprintf("%s/%s", cosTools, cfg.prebuiltFile), filepath.Join(dir, cfg.prebuiltFile), cfg.prebuiltDigest)
 	}); err != nil {
 		return err
 	}
-	// gpu_driver_versions.bin is unchecked because an unexpected GPU version mapping causes the installer to request unstaged files and fail.
+	// gpu_driver_versions.bin is unchecked because COS may add newer driver entries
+	// for an existing build; -force-fallback=false and staging only the single
+	// verified driver's artifacts ensure the installer fails if an unexpected
+	// version is requested.
 	return retryDownload(ctx, logger, driverVersionsFile, attemptTimeout, newBackoff, func(ctx context.Context) error {
 		_, err := download(ctx, client, fmt.Sprintf("%s/%s", cosTools, driverVersionsFile), filepath.Join(dir, driverVersionsFile))
 		return err
@@ -133,11 +141,15 @@ func downloadVerify(ctx context.Context, client *http.Client, url, dst, wantDige
 	if wantDigest == "" {
 		return backoff.Permanent(fmt.Errorf("%s digest is required", filepath.Base(dst)))
 	}
+	if !isValidSHA256Hex(wantDigest) {
+		return backoff.Permanent(fmt.Errorf("%s digest is malformed", filepath.Base(dst)))
+	}
 	got, err := download(ctx, client, url, dst)
 	if err != nil {
 		return err
 	}
 	if got != wantDigest {
+		_ = os.Remove(dst)
 		return backoff.Permanent(fmt.Errorf("%s digest mismatch: got %s, want %s", filepath.Base(dst), got, wantDigest))
 	}
 	return nil
