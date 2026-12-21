@@ -290,7 +290,7 @@ func TestTrySetCertificateFromNvram(t *testing.T) {
 		},
 		{
 			name: "cert read error",
-			setup: func(t *testing.T, rwc io.ReadWriter) { }, // No NV data to read.
+			setup: func(_ *testing.T, _ io.ReadWriter) { }, // No NV data to read.
 			wantCertParseErr: false,
 			wantCertReadErr: true,
 		},
