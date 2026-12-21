@@ -34,6 +34,7 @@ import (
 	"github.com/google/go-tpm-tools/agent/device"
 	"github.com/google/go-tpm-tools/cel"
 	"github.com/google/go-tpm-tools/internal/test"
+	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 	"github.com/google/go-tpm-tools/launcher/launcherfile"
 	"github.com/google/go-tpm-tools/launcher/spec"
@@ -1064,6 +1065,7 @@ func TestNewRunner(t *testing.T) {
 		emptyEntrypoint bool
 		logRedirect     spec.LogRedirectLocation
 		hardened        bool
+		gb300CCMode     bool
 		wantErr         bool
 		wantErrSubstr   string
 		verifyLogs      func(t *testing.T, logs []string)
@@ -1162,6 +1164,68 @@ func TestNewRunner(t *testing.T) {
 			wantErrSubstr: "logging redirection only allowed on debug environment by image",
 		},
 		{
+			name: "Failure_GB300HardenedLogRedirectEverywhere",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect:   spec.Everywhere,
+			hardened:      true,
+			gb300CCMode:   true,
+			wantErr:       true,
+			wantErrSubstr: "not allowed on hardened GB300 CC images",
+		},
+		{
+			name: "Failure_GB300HardenedLogRedirectSerial",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect:   spec.Serial,
+			hardened:      true,
+			gb300CCMode:   true,
+			wantErr:       true,
+			wantErrSubstr: "not allowed on hardened GB300 CC images",
+		},
+		{
+			name: "Success_GB300HardenedLogRedirectCloudLogging",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect: spec.CloudLogging,
+			hardened:    true,
+			gb300CCMode: true,
+			wantErr:     false,
+		},
+		{
+			name: "Success_GB300HardenedLogRedirectNowhere",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect: spec.Nowhere,
+			hardened:    true,
+			gb300CCMode: true,
+			wantErr:     false,
+		},
+		{
+			name: "Success_GB300DebugLogRedirectEverywhere",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect: spec.Everywhere,
+			hardened:    false,
+			gb300CCMode: true,
+			wantErr:     false,
+		},
+		{
+			name: "Success_GB300DebugLogRedirectSerial",
+			imageLabels: map[string]string{
+				"tee.launch_policy.log_redirect": "always",
+			},
+			logRedirect: spec.Serial,
+			hardened:    false,
+			gb300CCMode: true,
+			wantErr:     false,
+		},
+		{
 			name: "Failure_EmptyEntrypoint",
 			imageLabels: map[string]string{
 				"tee.launch_policy.allow_cmd_override": "true",
@@ -1206,6 +1270,7 @@ func TestNewRunner(t *testing.T) {
 					Cmd:                 tc.cmd,
 					LogRedirect:         tc.logRedirect,
 					Hardened:            tc.hardened,
+					Experiments:         experiments.Experiments{GB300CCMode: tc.gb300CCMode},
 					FakeVerifierEnabled: true,
 				},
 				Logger: logger,
@@ -1469,6 +1534,33 @@ func TestRun_LogRedirectUnknownLocationReturnsError(t *testing.T) {
 	err := runner.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "unknown logging redirect location") {
 		t.Errorf("runner.Run() error = %v, want error containing %q", err, "unknown logging redirect location")
+	}
+}
+
+func TestRun_NilSerialConsoleRejectsSerialRedirect(t *testing.T) {
+	for _, loc := range []spec.LogRedirectLocation{spec.Everywhere, spec.Serial} {
+		t.Run(string(loc), func(t *testing.T) {
+			cont := &fakeContainer{
+				newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+					t.Fatalf("NewTask should not be called when serialConsole is nil for LogRedirect=%q", loc)
+					return nil, nil
+				},
+			}
+			runner := &ContainerRunner{
+				container:   cont,
+				attestAgent: &fakeAttestationAgent{},
+				launchSpec: spec.LaunchSpec{
+					DisableGcaRefresh: true,
+					LogRedirect:       loc,
+				},
+				logger: logging.SimpleLogger(),
+			}
+			err := runner.Run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "serial console is disabled") {
+				t.Errorf("runner.Run() with nil serialConsole and LogRedirect=%q error = %v, want error containing %q",
+					loc, err, "serial console is disabled")
+			}
+		})
 	}
 }
 

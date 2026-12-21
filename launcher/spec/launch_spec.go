@@ -46,8 +46,6 @@ const (
 	Always    RestartPolicy = "Always"
 	OnFailure RestartPolicy = "OnFailure"
 	Never     RestartPolicy = "Never"
-	// experimentDataFile defines where the experiment sync output data is expected to be.
-	experimentDataFile = "experiment_data"
 	// binaryPath contains the path to the experiments binary.
 	binaryPath = "/usr/share/oem/confidential_space/confidential_space_experiments"
 )
@@ -66,6 +64,12 @@ func (l LogRedirectLocation) isValid() error {
 
 func (l LogRedirectLocation) enabled() bool {
 	return l != Nowhere
+}
+
+// UsesSerial reports whether the redirect location writes container output to
+// the serial console (/dev/console).
+func (l LogRedirectLocation) UsesSerial() bool {
+	return l == Everywhere || l == Serial
 }
 
 // LogRedirectLocation acceptable values.
@@ -423,7 +427,19 @@ func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.
 	}
 	spec.Hardened = isHardened(kernelCmd)
 
+	if err := validateGB300LogRedirect(spec); err != nil {
+		return LaunchSpec{}, err
+	}
+
 	return *spec, nil
+}
+
+func validateGB300LogRedirect(s *LaunchSpec) error {
+	if s.Hardened && s.Experiments.GB300CCMode && s.LogRedirect.UsesSerial() {
+		return fmt.Errorf("serial log redirection (%s=%q) is not allowed on hardened GB300 CC images; use %q or %q",
+			logRedirectKey, s.LogRedirect, CloudLogging, Nowhere)
+	}
+	return nil
 }
 
 func isHardened(kernelCmd string) bool {
@@ -435,8 +451,10 @@ func isHardened(kernelCmd string) bool {
 	return false
 }
 
+var experimentsFilePath = path.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+
 func fetchExperiments(logger logging.Logger) experiments.Experiments {
-	experimentsFile := path.Join(launcherfile.HostTmpPath, experimentDataFile)
+	experimentsFile := experimentsFilePath
 
 	var e experiments.Experiments
 	// If a pre-loaded experiments file already exists (e.g. for BC mode),
@@ -560,7 +578,7 @@ func getLinuxFreeMem() (uint64, error) {
 	return 0, fmt.Errorf("failed to find MemFree in /proc/meminfo: %v", string(meminfo))
 }
 
-func readCmdline() (string, error) {
+var readCmdline = func() (string, error) {
 	kernelCmd, err := os.ReadFile("/proc/cmdline")
 	if err != nil {
 		return "", err
