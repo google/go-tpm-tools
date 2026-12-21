@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"cos.googlesource.com/cos/tools.git/src/cmd/cos_gpu_installer/deviceinfo"
 	"github.com/cenkalti/backoff/v4"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 )
@@ -61,25 +62,28 @@ func TestDownloadVerifyMatchingDigestWritesFile(t *testing.T) {
 func TestDownloadVerifyDigestMismatchFails(t *testing.T) {
 	srv := newArtifactServer(t, http.StatusOK)
 	wrongDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dst := filepath.Join(t.TempDir(), "a.run")
 
-	err := downloadVerify(t.Context(), srv.Client(), srv.URL, filepath.Join(t.TempDir(), "a.run"), wrongDigest)
+	err := downloadVerify(t.Context(), srv.Client(), srv.URL, dst, wrongDigest)
 
 	if err == nil {
 		t.Error("downloadVerify() error = nil, want digest mismatch")
+	}
+	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("os.Stat() after mismatch = %v, want os.ErrNotExist (tampered file removed)", statErr)
 	}
 }
 
 func TestDownloadVerifyEmptyDigestFails(t *testing.T) {
 	srv := newArtifactServer(t, http.StatusOK)
-	dst := filepath.Join(t.TempDir(), "a.run")
-
-	err := downloadVerify(t.Context(), srv.Client(), srv.URL, dst, "")
-
-	if err == nil {
-		t.Error("downloadVerify() error = nil, want error for missing digest")
-	}
-	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("os.Stat() error = %v, want os.ErrNotExist", statErr)
+	for _, digest := range []string{"", "short-digest"} {
+		dst := filepath.Join(t.TempDir(), "a.run")
+		if err := downloadVerify(t.Context(), srv.Client(), srv.URL, dst, digest); err == nil {
+			t.Errorf("downloadVerify(%q) error = nil, want error", digest)
+		}
+		if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("os.Stat() after invalid digest %q = %v, want os.ErrNotExist", digest, statErr)
+		}
 	}
 }
 
@@ -225,40 +229,82 @@ func TestStageArtifactsCreatesDirAndDownloadsAll(t *testing.T) {
 		w.Write([]byte(testContent))
 	}))
 	t.Cleanup(srv.Close)
-	dir := filepath.Join(t.TempDir(), "staging")
 
-	err := stageArtifacts(t.Context(), srv.Client(), logging.NullLogger(), dir, srv.URL, "19216.760.8", testDigest(), testDigest(), time.Second, testBackoffPolicy)
+	digest := testDigest()
+	digests := PrebuiltModulesDigests{Driver595_58_03: digest, Driver595_112_07: digest}
+	for _, gpuType := range []deviceinfo.GPUType{deviceinfo.H100, deviceinfo.RTX_PRO_6000, deviceinfo.B200} {
+		t.Run(gpuType.String(), func(t *testing.T) {
+			cfg, err := selectDriverConfig(gpuType, digests)
+			if err != nil {
+				t.Fatalf("selectDriverConfig(%v) error = %v", gpuType, err)
+			}
+			cfg.runfileDigest = digest
 
-	if err != nil {
-		t.Fatalf("stageArtifacts() error = %v, want nil", err)
-	}
-	wantPaths := []string{
-		"/cos-nvidia-gpu-drivers/NVIDIA-Linux-x86_64-595.112.07.run",
-		"/cos-tools/19216.760.8/lakitu/nvidia-drivers-595.112.07.tgz",
-		"/cos-tools/19216.760.8/lakitu/gpu_driver_versions.bin",
-	}
-	if !slices.Equal(gotPaths, wantPaths) {
-		t.Errorf("requested paths = %v, want %v", gotPaths, wantPaths)
-	}
-	for _, name := range []string{NvDriverVer595_112_07Runfile, prebuiltModulesFile, driverVersionsFile} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("os.Stat(%s) error = %v, want nil", name, err)
-		}
+			mu.Lock()
+			gotPaths = nil
+			mu.Unlock()
+
+			dir := filepath.Join(t.TempDir(), "staging")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("MkdirAll() error = %v", err)
+			}
+			staleFile := filepath.Join(dir, "stale-driver.run")
+			if err := os.WriteFile(staleFile, []byte("stale"), 0644); err != nil {
+				t.Fatalf("WriteFile(stale) error = %v", err)
+			}
+
+			if err := stageArtifacts(t.Context(), srv.Client(), logging.NullLogger(), dir, srv.URL, "19999.372.19", cfg, time.Second, testBackoffPolicy); err != nil {
+				t.Fatalf("stageArtifacts() error = %v, want nil", err)
+			}
+			wantPaths := []string{
+				"/cos-nvidia-gpu-drivers/" + cfg.runfile,
+				"/cos-tools/19999.372.19/lakitu/" + cfg.prebuiltFile,
+				"/cos-tools/19999.372.19/lakitu/" + driverVersionsFile,
+			}
+			if !slices.Equal(gotPaths, wantPaths) {
+				t.Errorf("requested paths = %v, want %v", gotPaths, wantPaths)
+			}
+			if _, err := os.Stat(staleFile); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("stale file %s still exists after stageArtifacts", staleFile)
+			}
+			if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0700 {
+				t.Errorf("staging dir stat = (%v, %v), want mode 0700", info, err)
+			}
+			for _, name := range []string{cfg.runfile, cfg.prebuiltFile, driverVersionsFile} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Errorf("os.Stat(%s) error = %v, want nil", name, err)
+				}
+			}
+		})
 	}
 }
 
 func TestInstallerArgs(t *testing.T) {
-	want := []string{
-		"/cos-gpu-installer",
-		"install",
-		"-version=595.112.07",
-		"-host-dir=/var/lib/nvidia",
-		"--no-verify",
-		"-local-artifacts-dir=/root/var/lib/nvidia-artifacts",
-		"-use-regional-bucket=false",
+	tests := []struct {
+		gpuType   deviceinfo.GPUType
+		version   string
+		targetGPU string
+	}{
+		{deviceinfo.H100, NvDriverVer595_58_03, "NVIDIA_H100_80GB"},
+		{deviceinfo.RTX_PRO_6000, NvDriverVer595_112_07, "NVIDIA_RTX_PRO_6000"},
+		{deviceinfo.B200, NvDriverVer595_112_07, "NVIDIA_B200"},
 	}
-
-	if got := installerArgs(); !slices.Equal(got, want) {
-		t.Errorf("installerArgs() = %v, want %v", got, want)
+	for _, tc := range tests {
+		t.Run(tc.targetGPU, func(t *testing.T) {
+			want := []string{
+				"/cos-gpu-installer",
+				"install",
+				"-version=" + tc.version,
+				"-target-gpu=" + tc.targetGPU,
+				"-force-fallback=false",
+				"-host-dir=/var/lib/nvidia",
+				"--no-verify",
+				"-local-artifacts-dir=/root/var/lib/nvidia-artifacts",
+				"-use-regional-bucket=false",
+			}
+			if got := installerArgs(tc.gpuType, tc.version); !slices.Equal(got, want) {
+				t.Errorf("installerArgs(%v, %q) = %v, want %v", tc.gpuType, tc.version, got, want)
+			}
+		})
 	}
 }

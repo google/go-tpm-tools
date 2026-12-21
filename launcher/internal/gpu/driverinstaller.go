@@ -3,7 +3,6 @@ package gpu
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -36,21 +35,23 @@ type NvidiaSmiCmdOutput func() ([]byte, error)
 
 // DriverInstaller contains information about the GPU driver installer settings
 type DriverInstaller struct {
-	cdClient              *containerd.Client
-	launchSpec            spec.LaunchSpec
-	logger                logging.Logger
-	httpClient            *http.Client
-	prebuiltModulesDigest string
+	cdClient               *containerd.Client
+	launchSpec             spec.LaunchSpec
+	logger                 logging.Logger
+	httpClient             *http.Client
+	prebuiltModulesDigests PrebuiltModulesDigests
+	pciDevicesDir          string
 }
 
 // NewDriverInstaller returns a DriverInstaller that uses httpClient to pull the installer image and download the driver artifacts.
-func NewDriverInstaller(cdClient *containerd.Client, launchSpec spec.LaunchSpec, logger logging.Logger, httpClient *http.Client, prebuiltModulesDigest string) *DriverInstaller {
+func NewDriverInstaller(cdClient *containerd.Client, launchSpec spec.LaunchSpec, logger logging.Logger, httpClient *http.Client, prebuiltModulesDigests PrebuiltModulesDigests) *DriverInstaller {
 	return &DriverInstaller{
-		cdClient:              cdClient,
-		launchSpec:            launchSpec,
-		logger:                logger,
-		httpClient:            httpClient,
-		prebuiltModulesDigest: prebuiltModulesDigest,
+		cdClient:               cdClient,
+		launchSpec:             launchSpec,
+		logger:                 logger,
+		httpClient:             httpClient,
+		prebuiltModulesDigests: prebuiltModulesDigests,
+		pciDevicesDir:          PciDevicesDir,
 	}
 }
 
@@ -64,23 +65,22 @@ func installerPullOpts(httpClient *http.Client) []containerd.RemoteOpt {
 // https://pkg.go.dev/cos.googlesource.com/cos/tools.git@v0.0.0-20241008015903-8431fe581b1f/src/cmd/cos_gpu_installer#section-readme
 // README specifies docker command where this function uses containerd for launching and managing the GPU driver installer container.
 func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
-	err := remountAsExecutable(InstallationHostDir)
+	gpuType, err := deviceinfo.GetGPUTypeInfo(di.pciDevicesDir)
 	if err != nil {
-		return fmt.Errorf("failed to remount the installation directory: %v", err)
+		return fmt.Errorf("failed to get the GPU type info: %w", err)
 	}
 
-	gpuType, err := deviceinfo.GetGPUTypeInfo(PciDevicesDir)
+	cfg, err := selectDriverConfig(gpuType, di.prebuiltModulesDigests)
 	if err != nil {
-		return fmt.Errorf("failed to get the GPU type info: %v", err)
-	}
-
-	if err := checkGPUSupport(gpuType); err != nil {
 		return err
 	}
 
-	if di.prebuiltModulesDigest == "" {
-		return errors.New("prebuiltModulesDigest is not set; build the launcher with -ldflags -X")
+	if err := remountAsExecutable(InstallationHostDir); err != nil {
+		return fmt.Errorf("failed to remount the installation directory: %v", err)
 	}
+
+	di.logger.Info(fmt.Sprintf("Installing GPU driver %s for %s", cfg.version, gpuType))
+
 	buildID, err := readBuildID(osReleasePath)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 			di.logger.Warn(fmt.Sprintf("failed to remove %s: %v", artifactsHostDir, err))
 		}
 	}()
-	if err := stageArtifacts(ctx, di.httpClient, di.logger, artifactsHostDir, artifactsBaseURL, buildID, NvDriverVer595_112_07Digest, di.prebuiltModulesDigest, downloadAttemptTimeout, downloadBackoffPolicy); err != nil {
+	if err := stageArtifacts(ctx, di.httpClient, di.logger, artifactsHostDir, artifactsBaseURL, buildID, cfg, downloadAttemptTimeout, downloadBackoffPolicy); err != nil {
 		return fmt.Errorf("failed to stage GPU driver artifacts: %w", err)
 	}
 
@@ -134,7 +134,7 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 			// It would not be possible to start the nvidia-persistenced process amidst GPU driver installation flow via cos_gpu_installer.
 			// For this reason, the installer runs with --no-verify, which skips loading the kernel modules and verifying the driver.
 			// The launcher does both after the container exits, starting nvidia-persistenced in between.
-			oci.WithProcessArgs(installerArgs()...),
+			oci.WithProcessArgs(installerArgs(gpuType, cfg.version)...),
 			oci.WithAllDevicesAllowed,
 			oci.WithHostDevices,
 			oci.WithMounts(mounts),
@@ -193,6 +193,14 @@ func (di *DriverInstaller) InstallGPUDrivers(ctx context.Context) error {
 	nvidiaSmiVerifyCmd := NvidiaSmiOutputFunc()
 	if err = verifyDriverInstallation(nvidiaSmiVerifyCmd); err != nil {
 		return fmt.Errorf("failed to verify GPU driver installation: %v", err)
+	}
+
+	postInstallGPUType, err := deviceinfo.GetGPUTypeInfo(di.pciDevicesDir)
+	if err != nil {
+		return fmt.Errorf("failed to re-verify GPU type after driver installation: %v", err)
+	}
+	if postInstallGPUType != gpuType {
+		return fmt.Errorf("GPU type changed during driver installation: before %s, after %s", gpuType, postInstallGPUType)
 	}
 
 	if gpuType == deviceinfo.B200 {
@@ -296,20 +304,4 @@ func NvidiaSmiOutputFunc(args ...string) NvidiaSmiCmdOutput {
 		}
 		return exec.Command(cmdPath, args...).Output()
 	}
-}
-
-// checkGPUSupport checks if the detected GPU hardware is supported for Confidential Computing.
-func checkGPUSupport(gpuType deviceinfo.GPUType) error {
-	switch gpuType {
-	case deviceinfo.B200:
-	case deviceinfo.H100:
-	case deviceinfo.RTX_PRO_6000:
-	case deviceinfo.NO_GPU:
-		return fmt.Errorf("failed to get the GPU type info: no GPU detected")
-	case deviceinfo.Others:
-		return fmt.Errorf("failed to get the GPU type info: unrecognized GPU")
-	default:
-		return fmt.Errorf("unsupported GPU type %s for Confidential Computing (only supported for H100[a3-highgpu-1g], B200[a4-highgpu-8g], and RTX PRO 6000[g4-standard-48])", gpuType.String())
-	}
-	return nil
 }

@@ -1,7 +1,9 @@
 substitutions:
   '_BASE_IMAGE': 'cos-133-19999-372-19' # If left empty, will use the latest image in _BASE_IMAGE_FAMILY of _BASE_IMAGE_PROJECT
-  # _BASE_IMAGE_GPU_MODULES_SHA256 is the SHA-256 digest of cos-tools/<BUILD_ID>/lakitu/nvidia-drivers-<version>.tgz for _BASE_IMAGE and must be updated with _BASE_IMAGE.
+  # _BASE_IMAGE_GPU_MODULES_SHA256 is the SHA-256 digest of cos-tools/<BUILD_ID>/lakitu/nvidia-drivers-595.112.07.tgz for _BASE_IMAGE and must be updated with _BASE_IMAGE.
   '_BASE_IMAGE_GPU_MODULES_SHA256': '37cbed71e3b1c1c6a0b45af9e615282f4b035a18d9b69bb3046b2bacbe6babca'
+  # _BASE_IMAGE_H100_GPU_MODULES_SHA256 is the SHA-256 digest of cos-tools/<BUILD_ID>/lakitu/nvidia-drivers-595.58.03.tgz (H100) for _BASE_IMAGE and must be updated with _BASE_IMAGE.
+  '_BASE_IMAGE_H100_GPU_MODULES_SHA256': '6a48fe39b099ff1321303372b60b1ff86f6b49e066d74fa663ae56a7203fe808'
   '_BASE_IMAGE_FAMILY': 'cos-133-lts'
   '_BASE_IMAGE_PROJECT': 'cos-cloud'
   '_OUTPUT_IMAGE_PREFIX': 'confidential-space'
@@ -69,7 +71,7 @@ steps:
       export GOTOOLCHAIN=auto
       # Record the toolchain actually used (after any GOTOOLCHAIN switch).
       go version
-      go build -o ../image/launcher -ldflags="-extldflags '-Wl,-z,lazy -static-libstdc++ -static-libgcc' -X 'main.BuildCommit=${SHORT_SHA}' -X 'main.prebuiltModulesDigest=${_BASE_IMAGE_GPU_MODULES_SHA256}'"
+      go build -o ../image/launcher -ldflags="-extldflags '-Wl,-z,lazy -static-libstdc++ -static-libgcc' -X 'main.BuildCommit=${SHORT_SHA}' -X 'main.prebuiltModulesDigest=${_BASE_IMAGE_GPU_MODULES_SHA256}' -X 'main.h100PrebuiltModulesDigest=${_BASE_IMAGE_H100_GPU_MODULES_SHA256}'"
 
 - name: 'gcr.io/cloud-builders/gcloud'
   id: DownloadExpBinary
@@ -90,18 +92,27 @@ steps:
   waitFor: ['BaseImageIdent']
   env:
   - 'GPU_MODULES_SHA256=$_BASE_IMAGE_GPU_MODULES_SHA256'
+  - 'H100_GPU_MODULES_SHA256=$_BASE_IMAGE_H100_GPU_MODULES_SHA256'
   script: |
     #!/usr/bin/env bash
     set -euo pipefail
     base_image=$(cat /workspace/base_image.txt)
     build_id=$(echo "${base_image}" | sed -E 's/^cos-([a-z]+-)?[0-9]+-//' | tr '-' '.')
-    driver_ver=$(sed -n 's/.*NvDriverVer595_112_07 = "\([^"]*\)".*/\1/p' launcher/internal/gpu/config.go)
-    test -n "${driver_ver}"
-    got=$(gcloud storage cat "gs://cos-tools/${build_id}/lakitu/nvidia-drivers-${driver_ver}.tgz" | sha256sum | cut -d ' ' -f 1)
-    if [ "${got}" != "${GPU_MODULES_SHA256}" ]; then
-      echo "GPU modules digest mismatch for ${base_image}: got ${got}, want ${GPU_MODULES_SHA256}" >&2
-      exit 1
-    fi
+    verify_modules_digest() {
+      local const_name="$1"
+      local want="$2"
+      local driver_ver
+      driver_ver=$(sed -nE "s/^[[:space:]]*${const_name}[[:space:]]*=[[:space:]]*\"([0-9]+(\.[0-9]+)+)\".*/\1/p" launcher/internal/gpu/config.go)
+      test -n "${driver_ver}"
+      local got
+      got=$(gcloud storage cat "gs://cos-tools/${build_id}/lakitu/nvidia-drivers-${driver_ver}.tgz" | sha256sum | cut -d ' ' -f 1)
+      if [ "${got}" != "${want}" ]; then
+        echo "GPU modules digest mismatch for ${base_image} (driver ${driver_ver}): got ${got}, want ${want}" >&2
+        exit 1
+      fi
+    }
+    verify_modules_digest "NvDriverVer595_112_07" "${GPU_MODULES_SHA256}"
+    verify_modules_digest "NvDriverVer595_58_03" "${H100_GPU_MODULES_SHA256}"
 
 - name: 'gcr.io/cloud-builders/gcloud'
   id: DebugImageBuild
