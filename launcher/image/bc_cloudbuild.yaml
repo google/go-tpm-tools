@@ -139,7 +139,7 @@ steps:
         if ! gcloud storage cp "gs://cos-tools/$${VERSION}/$${TARGET}/vmlinux" ./vmlinux; then
           gcloud storage cp "gs://cos-infra-prod-artifacts-official/$${TARGET}-release/R$${MILESTONE}-$${VERSION}/vmlinux" ./vmlinux
         fi
-  - name: 'gcr.io/cos-cloud/oem-preloader:v20260529'
+  - name: 'gcr.io/cos-cloud/oem-preloader:v20261020@sha256:e2d64bc6bf89af7839260a1e8f5060a074a6172aade0dbe99ace8c83efd9b292'
     id: 'RunOEMPreloader'
     waitFor: ['ExtractRawImage', 'PrepareOEMInstallDir', 'DownloadVmlinux']
     env:
