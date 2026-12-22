@@ -5,7 +5,7 @@ substitutions:
   '_IMAGE_PROJECT': ''
   '_VM_SERVICE_ACCOUNT': ''
   '_CLEANUP': 'true'
-  '_ZONE': 'asia-east1-a'
+  '_ZONE': 'us-west1-a'
   '_WORKLOAD_IMAGE': 'docker.io/library/nginx:latest'
 
 steps:
