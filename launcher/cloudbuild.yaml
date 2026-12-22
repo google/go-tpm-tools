@@ -583,7 +583,7 @@ steps:
       --zone=us-west1-a \
       ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
-- name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
+- name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:fa6a243aa185602ee9eb61446c0d3c6e08aa2c69c31b114d56686a6d84db53a8'
   id: MeasureHardenedImage
   waitFor: ['ExportHardenedImage']
   entrypoint: 'bash'
@@ -594,7 +594,7 @@ steps:
   - 'gs://${PROJECT_ID}-rims/${_OUTPUT_IMAGE_PREFIX}-hardened-${_OUTPUT_IMAGE_SUFFIX}'
   - 'sha256'
 
-- name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
+- name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:fa6a243aa185602ee9eb61446c0d3c6e08aa2c69c31b114d56686a6d84db53a8'
   id: MeasureDebugImage
   waitFor: ['ExportDebugImage']
   entrypoint: 'bash'

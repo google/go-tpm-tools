@@ -220,7 +220,7 @@ steps:
     id: 'RenameOutputImage'
     waitFor: ['RunOEMPreloader']
     args: ['mv', 'output.bin', 'disk.raw']
-  - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
+  - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:fa6a243aa185602ee9eb61446c0d3c6e08aa2c69c31b114d56686a6d84db53a8'
     id: 'MeasureImage'
     waitFor: ['RenameOutputImage']
     entrypoint: 'bash'
@@ -231,10 +231,13 @@ steps:
       - 'gs://${PROJECT_ID}-rims/bc/${_OUTPUT_IMAGE_NAME}'
       - 'sha256'
       - 'sha384'
-  - name: 'alpine'
+  - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:fa6a243aa185602ee9eb61446c0d3c6e08aa2c69c31b114d56686a6d84db53a8'
     id: 'TarOutputImage'
     waitFor: ['RenameOutputImage']
-    args: ['tar', '-zcf', './out_image.tar.gz', 'disk.raw']
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - 'set -euo pipefail; tar --format=oldgnu -cf - disk.raw | pigz -1 > ./out_image.tar.gz'
   - name: 'gcr.io/cloud-builders/gcloud'
     id: 'UploadToGCS'
     waitFor: ['TarOutputImage']
