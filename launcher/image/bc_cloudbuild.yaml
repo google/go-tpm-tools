@@ -264,7 +264,7 @@ steps:
            'cp',
            '/workspace/workload-licenses.tar.gz',
            'gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz']
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'CreateGCEImage'
     waitFor: ['UploadToGCS']
     entrypoint: 'sh'
@@ -283,10 +283,10 @@ steps:
           --family=${_OUTPUT_IMAGE_FAMILY} \
           --source-uri=gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}.tar.gz \
           --guest-os-features="$$FEATURES"
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'CopyImageToACOSBucket'
     waitFor: ['TarOutputImage', 'ExtractWorkloadLicenses']
-    entrypoint: 'sh'
+    entrypoint: 'bash'
     args:
       - '-c'
       - |
