@@ -222,7 +222,7 @@ steps:
     _WSD_CONTAINER_IMAGE_REF=${WSD_CONTAINER_IMAGE_REF}
     exit
 
-- name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+- name: 'gcr.io/cloud-builders/gcloud'
   id: TriggerLouhiFlow
   waitFor: ['DebugBcImageBuildAndExport', 'HardenedBcImageBuildAndExport']
   env:

@@ -39,7 +39,7 @@ steps:
       set -eu
       echo "$_BASE_IMAGE_SHA256  ./src_image.tar.gz" | sha256sum -c
       tar -xf ./src_image.tar.gz
-  - name: 'alpine'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'PrepareOEMInstallDir'
     waitFor: ['SaveWSDContainerImage']
     entrypoint: 'sh'
@@ -216,10 +216,11 @@ steps:
         CMD+=(--cmdline-sed-command="$${SED_SCRIPT}")
 
         "$${CMD[@]}"
-  - name: 'alpine'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'RenameOutputImage'
     waitFor: ['RunOEMPreloader']
-    args: ['mv', 'output.bin', 'disk.raw']
+    entrypoint: 'mv'
+    args: ['output.bin', 'disk.raw']
   - name: 'us-docker.pkg.dev/confidential-space-images-dev/cs-tools/measure@sha256:ba4e2443c47f1913abed7c38b8894d9e153cbbf79b8b6fc8f967cf4507c4f21a'
     id: 'MeasureImage'
     waitFor: ['RenameOutputImage']
@@ -263,7 +264,7 @@ steps:
            'cp',
            '/workspace/workload-licenses.tar.gz',
            'gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz']
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'FetchBaseImageFeatures'
     waitFor: ['-']
     entrypoint: 'sh'
@@ -275,7 +276,7 @@ steps:
         sed -i 's/SECURE_BOOT//g' /workspace/features.txt
         sed -i 's/,,/,/g' /workspace/features.txt
         sed -i 's/^,//; s/,$//' /workspace/features.txt
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'CreateGCEImage'
     waitFor: ['UploadToGCS', 'FetchBaseImageFeatures']
     entrypoint: 'sh'
@@ -294,10 +295,10 @@ steps:
           --family=${_OUTPUT_IMAGE_FAMILY} \
           --source-uri=gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}.tar.gz \
           --guest-os-features="$$FEATURES"
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'CopyImageToACOSBucket'
     waitFor: ['TarOutputImage', 'ExtractWorkloadLicenses']
-    entrypoint: 'sh'
+    entrypoint: 'bash'
     args:
       - '-c'
       - |
