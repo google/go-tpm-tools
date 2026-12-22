@@ -426,6 +426,9 @@ func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.
 		return LaunchSpec{}, err
 	}
 	spec.Hardened = isHardened(kernelCmd)
+	if spec.Experiments.GB300CCMode {
+		spec.Hardened = !IsDebugCmdline(kernelCmd)
+	}
 
 	if err := validateGB300LogRedirect(spec); err != nil {
 		return LaunchSpec{}, err
@@ -440,6 +443,21 @@ func validateGB300LogRedirect(s *LaunchSpec) error {
 			logRedirectKey, s.LogRedirect, CloudLogging, Nowhere)
 	}
 	return nil
+}
+
+// IsDebugCmdline reports whether kernelCmd unambiguously selects a debug image
+// (confidential-space.hardened=false with no conflicting
+// confidential-space.hardened= tokens).
+func IsDebugCmdline(kernelCmd string) bool {
+	foundFalse := false
+	for _, arg := range strings.Fields(kernelCmd) {
+		if arg == "confidential-space.hardened=false" {
+			foundFalse = true
+		} else if strings.HasPrefix(arg, "confidential-space.hardened=") {
+			return false
+		}
+	}
+	return foundFalse
 }
 
 func isHardened(kernelCmd string) bool {

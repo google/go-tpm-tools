@@ -1,7 +1,7 @@
 package spec
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -574,7 +574,7 @@ func TestValidateGB300LogRedirect(t *testing.T) {
 			if tc.wantErr {
 				for _, substr := range []string{"not allowed on hardened GB300 CC images", logRedirectKey, string(CloudLogging), string(Nowhere)} {
 					if !strings.Contains(err.Error(), substr) {
-						t.Errorf("validateGB300LogRedirect() error = %q, want substring %q", err.Error(), substr)
+						t.Errorf("validateGB300LogRedirect(%+v) error = %q, want substring %q", s, err.Error(), substr)
 					}
 				}
 			}
@@ -601,56 +601,131 @@ func newMockMDSServer(t *testing.T, attrs string) *httptest.Server {
 	return srv
 }
 
-func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
+func TestLogRedirectLocationUsesSerial(t *testing.T) {
+	tests := []struct {
+		loc  LogRedirectLocation
+		want bool
+	}{
+		{Everywhere, true},
+		{Serial, true},
+		{CloudLogging, false},
+		{Nowhere, false},
+		{"", false},
+		{"invalid", false},
+	}
+	for _, tc := range tests {
+		if got := tc.loc.UsesSerial(); got != tc.want {
+			t.Errorf("LogRedirectLocation(%q).UsesSerial() = %v, want %v", tc.loc, got, tc.want)
+		}
+	}
+}
+
+func TestIsDebugCmdline(t *testing.T) {
+	tests := []struct {
+		name    string
+		cmdline string
+		want    bool
+	}{
+		{"debug", "cros_efi confidential-space.hardened=false console=ttyAMA0,115200", true},
+		{"debug_trailing_newline", "cros_efi confidential-space.hardened=false\n", true},
+		{"duplicate_debug", "confidential-space.hardened=false confidential-space.hardened=false", true},
+		{"hardened", "cros_efi confidential-space.hardened=true console=ttyAMA0,115200", false},
+		{"missing", "cros_efi console=ttyAMA0,115200", false},
+		{"empty", "", false},
+		{"conflicting_false_then_true", "confidential-space.hardened=false confidential-space.hardened=true", false},
+		{"conflicting_true_then_false", "confidential-space.hardened=true confidential-space.hardened=false", false},
+		{"unknown_value_with_false", "confidential-space.hardened=false confidential-space.hardened=maybe", false},
+		{"prefix_non_match", "xconfidential-space.hardened=false", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsDebugCmdline(tc.cmdline); got != tc.want {
+				t.Errorf("IsDebugCmdline(%q) = %v, want %v", tc.cmdline, got, tc.want)
+			}
+		})
+	}
+}
+
+func stubLaunchSpecInputs(t *testing.T, experimentJSON string, cmdlineFn func() (string, error)) {
+	t.Helper()
 	origExpPath, origReadCmdline := experimentsFilePath, readCmdline
 	t.Cleanup(func() {
 		experimentsFilePath = origExpPath
 		readCmdline = origReadCmdline
 	})
+	expFile := filepath.Join(t.TempDir(), launcherfile.ExperimentDataFilename)
+	if err := os.WriteFile(expFile, []byte(experimentJSON), 0644); err != nil {
+		t.Fatalf("write preloaded experiments: %v", err)
+	}
+	experimentsFilePath = expFile
+	readCmdline = cmdlineFn
+}
 
+func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
+	const (
+		gb300Exp = `{"GB300CCMode": true}`
+		bcExp    = `{"BcMode": true, "GB300CCMode": false}`
+	)
 	tests := []struct {
 		name           string
 		experimentJSON string
 		cmdline        string
 		redirect       string // empty means omit tee-container-log-redirect
 		wantErr        bool
+		wantHardened   bool
 	}{
-		{"hardened_true_rejected", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=true", "true", true},
-		{"hardened_serial_rejected", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=true", "serial", true},
-		{"hardened_cloud_logging_allowed", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=true", "cloud_logging", false},
-		{"hardened_false_allowed", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=true", "false", false},
-		{"hardened_omitted_defaults_to_nowhere_allowed", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=true", "", false},
-		{"debug_true_allowed", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=false", "true", false},
-		{"debug_serial_allowed", `{"GB300CCMode": true}`, "cros_efi confidential-space.hardened=false", "serial", false},
-		{"hardened_non_gb300_bc_serial_allowed", `{"BcMode": true, "GB300CCMode": false}`, "cros_efi confidential-space.hardened=true", "serial", false},
+		{"hardened_true_rejected", gb300Exp, "cros_efi confidential-space.hardened=true", "true", true, false},
+		{"hardened_serial_rejected", gb300Exp, "cros_efi confidential-space.hardened=true", "serial", true, false},
+		{"missing_token_serial_rejected", gb300Exp, "cros_efi console=ttyAMA0,115200", "serial", true, false},
+		{"conflicting_tokens_serial_rejected", gb300Exp, "cros_efi confidential-space.hardened=false confidential-space.hardened=true", "serial", true, false},
+		{"missing_token_cloud_logging_hardened", gb300Exp, "cros_efi console=ttyAMA0,115200", "cloud_logging", false, true},
+		{"hardened_cloud_logging_allowed", gb300Exp, "cros_efi confidential-space.hardened=true", "cloud_logging", false, true},
+		{"hardened_false_allowed", gb300Exp, "cros_efi confidential-space.hardened=true", "false", false, true},
+		{"hardened_omitted_defaults_to_nowhere_allowed", gb300Exp, "cros_efi confidential-space.hardened=true", "", false, true},
+		{"debug_true_allowed", gb300Exp, "cros_efi confidential-space.hardened=false", "true", false, false},
+		{"debug_serial_allowed", gb300Exp, "cros_efi confidential-space.hardened=false", "serial", false, false},
+		{"hardened_non_gb300_bc_serial_allowed", bcExp, "cros_efi confidential-space.hardened=true", "serial", false, true},
+		{"missing_token_non_gb300_bc_stays_debug", bcExp, "cros_efi console=ttyAMA0,115200", "serial", false, false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			expFile := filepath.Join(t.TempDir(), launcherfile.ExperimentDataFilename)
-			if err := os.WriteFile(expFile, []byte(tc.experimentJSON), 0644); err != nil {
-				t.Fatalf("write preloaded experiments: %v", err)
-			}
-			experimentsFilePath = expFile
-			readCmdline = func() (string, error) { return tc.cmdline, nil }
-
+			stubLaunchSpecInputs(t, tc.experimentJSON, func() (string, error) { return tc.cmdline, nil })
 			attrs := `{"tee-image-reference":"gcr.io/test/img:latest"}`
 			if tc.redirect != "" {
 				attrs = fmt.Sprintf(`{"tee-image-reference":"gcr.io/test/img:latest","tee-container-log-redirect":%q}`, tc.redirect)
 			}
 			srv := newMockMDSServer(t, attrs)
 			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
-			got, err := GetLaunchSpec(context.Background(), logging.NullLogger(), metadata.NewClient(srv.Client()))
+			got, err := GetLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()))
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("GetLaunchSpec() err = %v, wantErr = %v (spec=%+v)", err, tc.wantErr, got)
+				t.Fatalf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q) = (%+v, %v), wantErr = %v",
+					tc.experimentJSON, tc.cmdline, tc.redirect, got, err, tc.wantErr)
 			}
-			if tc.wantErr {
-				for _, substr := range []string{"not allowed on hardened GB300 CC images", logRedirectKey, string(CloudLogging), string(Nowhere)} {
-					if !strings.Contains(err.Error(), substr) {
-						t.Errorf("GetLaunchSpec() err = %q, want substring %q", err.Error(), substr)
-					}
+			if !tc.wantErr {
+				if got.Hardened != tc.wantHardened {
+					t.Errorf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q).Hardened = %v, want %v",
+						tc.experimentJSON, tc.cmdline, tc.redirect, got.Hardened, tc.wantHardened)
+				}
+				return
+			}
+			for _, substr := range []string{"not allowed on hardened GB300 CC images", logRedirectKey, string(CloudLogging), string(Nowhere)} {
+				if !strings.Contains(err.Error(), substr) {
+					t.Errorf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q) error = %q, want substring %q",
+						tc.experimentJSON, tc.cmdline, tc.redirect, err.Error(), substr)
 				}
 			}
 		})
+	}
+}
+
+func TestGetLaunchSpecReadCmdlineError(t *testing.T) {
+	wantErr := errors.New("cmdline unreadable")
+	stubLaunchSpecInputs(t, `{"GB300CCMode": true}`, func() (string, error) { return "", wantErr })
+	srv := newMockMDSServer(t, `{"tee-image-reference":"gcr.io/test/img:latest"}`)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+	got, err := GetLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()))
+	if !errors.Is(err, wantErr) {
+		t.Errorf("GetLaunchSpec(readCmdlineErr=%v) = (%+v, %v), want error wrapping %v", wantErr, got, err, wantErr)
 	}
 }

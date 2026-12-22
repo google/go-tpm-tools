@@ -71,9 +71,12 @@ func main() {
 		os.Exit(exitCode)
 	}()
 
-	disableSerial := shouldDisableSerial(cmdlineFile, filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename))
-
-	serialConsole, bootstrapLogger, err := initSerialConsole(disableSerial, serialConsoleFile, os.Stderr)
+	serialConsole, bootstrapLogger, disableSerial, err := setupLoggers(
+		cmdlineFile,
+		filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename),
+		serialConsoleFile,
+		os.Stderr,
+	)
 	if err != nil {
 		log.Default().Printf("Failed to open serial console: %v", err)
 		exitCode = failRC
@@ -134,7 +137,10 @@ func main() {
 
 	// Get RestartPolicy and IsHardened from spec
 	mdsClient := metadata.NewClient(nil)
-	launchSpec, err := spec.GetLaunchSpec(ctx, logger, mdsClient)
+	launchSpec, logger, serialConsole, err := loadLaunchSpec(
+		func() (spec.LaunchSpec, error) { return spec.GetLaunchSpec(ctx, logger, mdsClient) },
+		cloudLogger, logger, serialConsole, os.Stderr,
+	)
 	if err != nil {
 		logger.Error(fmt.Sprintf("failed to get launchspec, make sure you're running inside a GCE VM: %v", err))
 		// if cannot get launchSpec, exit directly
@@ -142,7 +148,6 @@ func main() {
 		logger.Error(exitMessage, "exit_code", exitCode, "exit_msg", rcMessage[exitCode])
 		return
 	}
-	logger, serialConsole = disableSerialForSpec(launchSpec, cloudLogger, logger, serialConsole, os.Stderr)
 	// Do not delete the folliwing line, this line is used for tests.
 	logger.Info(fmt.Sprintf("Launch Spec: %+v", launchSpec.LogFriendly()))
 
@@ -196,19 +201,24 @@ func main() {
 	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
 }
 
-// isDebugCmdline reports whether the kernel command line unambiguously selects
-// a debug image (confidential-space.hardened=false with no conflicting
-// confidential-space.hardened= tokens).
-func isDebugCmdline(cmdline string) bool {
-	foundFalse := false
-	for _, arg := range strings.Fields(cmdline) {
-		if arg == "confidential-space.hardened=false" {
-			foundFalse = true
-		} else if strings.HasPrefix(arg, "confidential-space.hardened=") {
-			return false
-		}
+func setupLoggers(cmdlinePath, expPath, consolePath string, fallback io.Writer) (*os.File, logging.Logger, bool, error) {
+	disableSerial := shouldDisableSerial(cmdlinePath, expPath)
+	console, boot, err := initSerialConsole(disableSerial, consolePath, fallback)
+	return console, boot, disableSerial, err
+}
+
+func loadLaunchSpec(
+	getSpec func() (spec.LaunchSpec, error),
+	cloudLogger, logger logging.Logger,
+	serialConsole *os.File,
+	fallback io.Writer,
+) (spec.LaunchSpec, logging.Logger, *os.File, error) {
+	launchSpec, err := getSpec()
+	if err != nil {
+		return spec.LaunchSpec{}, logger, serialConsole, err
 	}
-	return foundFalse
+	logger, serialConsole = disableSerialForSpec(launchSpec, cloudLogger, logger, serialConsole, fallback)
+	return launchSpec, logger, serialConsole, nil
 }
 
 // shouldDisableSerial reports whether launcher logs must stay off /dev/console.
@@ -231,7 +241,22 @@ func shouldDisableSerial(cmdlinePath, experimentDataPath string) bool {
 	if err != nil {
 		return true
 	}
-	return !isDebugCmdline(string(cmdline))
+	return !spec.IsDebugCmdline(string(cmdline))
+}
+
+func setFallbackDefaultLogger(fallback io.Writer) {
+	h := slog.NewJSONHandler(fallback, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.LevelKey {
+				a.Key = "severity"
+				if lvl, ok := a.Value.Any().(slog.Level); ok && lvl == slog.LevelWarn {
+					a.Value = slog.StringValue("WARNING")
+				}
+			}
+			return a
+		},
+	})
+	slog.SetDefault(slog.New(h))
 }
 
 // initSerialConsole sets up the bootstrap logger and optional serial console
@@ -240,7 +265,7 @@ func shouldDisableSerial(cmdlinePath, experimentDataPath string) bool {
 // (os.Stderr, which container-runner.service captures in journald).
 func initSerialConsole(disableSerial bool, consolePath string, fallback io.Writer) (*os.File, logging.Logger, error) {
 	if disableSerial {
-		slog.SetDefault(slog.New(slog.NewTextHandler(fallback, nil)))
+		setFallbackDefaultLogger(fallback)
 		return nil, logging.SimpleLogger(), nil
 	}
 	serialConsole, err := os.OpenFile(consolePath, os.O_WRONLY, 0)
@@ -262,10 +287,10 @@ func buildLauncherLogger(disableSerial bool, cloudLogger, bootstrapLogger loggin
 // GetLaunchSpec instead of from the pre-loaded file.
 func disableSerialForSpec(launchSpec spec.LaunchSpec, cloudLogger, logger logging.Logger, serialConsole *os.File, fallback io.Writer) (logging.Logger, *os.File) {
 	if launchSpec.Hardened && launchSpec.Experiments.GB300CCMode {
+		setFallbackDefaultLogger(fallback)
 		if serialConsole != nil {
 			serialConsole.Close()
 		}
-		slog.SetDefault(slog.New(slog.NewTextHandler(fallback, nil)))
 		return cloudLogger, nil
 	}
 	return logger, serialConsole

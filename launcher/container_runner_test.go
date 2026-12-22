@@ -1547,15 +1547,20 @@ func TestRun_NilSerialConsoleRejectsSerialRedirect(t *testing.T) {
 				},
 			}
 			runner := &ContainerRunner{
-				container:   cont,
-				attestAgent: &fakeAttestationAgent{},
+				container: cont,
+				attestAgent: &fakeAttestationAgent{
+					measureEventFunc: func(gecel.Content) error {
+						t.Errorf("MeasureEvent should not be called when serialConsole is nil for LogRedirect=%q", loc)
+						return nil
+					},
+				},
 				launchSpec: spec.LaunchSpec{
 					DisableGcaRefresh: true,
 					LogRedirect:       loc,
 				},
 				logger: logging.SimpleLogger(),
 			}
-			err := runner.Run(context.Background())
+			err := runner.Run(t.Context())
 			if err == nil || !strings.Contains(err.Error(), "serial console is disabled") {
 				t.Errorf("runner.Run() with nil serialConsole and LogRedirect=%q error = %v, want error containing %q",
 					loc, err, "serial console is disabled")

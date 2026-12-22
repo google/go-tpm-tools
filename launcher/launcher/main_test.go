@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -538,32 +539,6 @@ func TestVerifyMounts(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
-func TestIsDebugCmdline(t *testing.T) {
-	tests := []struct {
-		name    string
-		cmdline string
-		want    bool
-	}{
-		{"debug", "cros_efi confidential-space.hardened=false console=ttyAMA0,115200", true},
-		{"debug_trailing_newline", "cros_efi confidential-space.hardened=false\n", true},
-		{"duplicate_debug", "confidential-space.hardened=false confidential-space.hardened=false", true},
-		{"hardened", "cros_efi confidential-space.hardened=true console=ttyAMA0,115200", false},
-		{"missing", "cros_efi console=ttyAMA0,115200", false},
-		{"empty", "", false},
-		{"conflicting_false_then_true", "confidential-space.hardened=false confidential-space.hardened=true", false},
-		{"conflicting_true_then_false", "confidential-space.hardened=true confidential-space.hardened=false", false},
-		{"unknown_value_with_false", "confidential-space.hardened=false confidential-space.hardened=maybe", false},
-		{"prefix_non_match", "xconfidential-space.hardened=false", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isDebugCmdline(tc.cmdline); got != tc.want {
-				t.Errorf("isDebugCmdline(%q) = %v, want %v", tc.cmdline, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestShouldDisableSerial(t *testing.T) {
 	const (
 		hardenedCmd    = "cros_efi confidential-space.hardened=true"
@@ -606,7 +581,7 @@ func TestShouldDisableSerial(t *testing.T) {
 				}
 			}
 			if got := shouldDisableSerial(cmdlinePath, expPath); got != tc.want {
-				t.Errorf("shouldDisableSerial() = %v, want %v", got, tc.want)
+				t.Errorf("shouldDisableSerial(%q, %q) = %v, want %v", cmdlinePath, expPath, got, tc.want)
 			}
 		})
 	}
@@ -624,6 +599,38 @@ func (r *recordingLogger) Warn(msg string, _ ...any)  { r.messages = append(r.me
 func (r *recordingLogger) Error(msg string, _ ...any) { r.messages = append(r.messages, msg) }
 func (r *recordingLogger) Close()                     {}
 
+type wantJSONLog struct {
+	severity string
+	msg      string
+}
+
+func checkFallbackJSONLogs(t *testing.T, raw string, want []wantJSONLog) {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != len(want) {
+		t.Errorf("fallback log line count = %d, want %d (raw=%q)", len(lines), len(want), raw)
+		return
+	}
+	for i, line := range lines {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Errorf("json.Unmarshal(%q) = %v, want valid JSON", line, err)
+			continue
+		}
+		if _, hasLevel := rec["level"]; hasLevel {
+			t.Errorf("fallback log[%d] = %q has unexpected %q key", i, line, "level")
+		}
+		if gotSev, gotMsg := rec["severity"], rec["msg"]; gotSev != want[i].severity || gotMsg != want[i].msg {
+			t.Errorf("fallback log[%d] = (severity=%v, msg=%v), want (%q, %q)", i, gotSev, gotMsg, want[i].severity, want[i].msg)
+		}
+	}
+}
+
 func openTestConsole(t *testing.T) (string, *os.File, logging.Logger) {
 	t.Helper()
 	consolePath := filepath.Join(t.TempDir(), "console")
@@ -632,12 +639,86 @@ func openTestConsole(t *testing.T) (string, *os.File, logging.Logger) {
 	}
 	f, boot, err := initSerialConsole(false, consolePath, &bytes.Buffer{})
 	if err != nil {
-		t.Fatalf("initSerialConsole(false) error = %v, want nil", err)
+		t.Fatalf("initSerialConsole(false, %q, fallback) error = %v, want nil", consolePath, err)
 	}
 	if f == nil || boot == nil {
-		t.Fatalf("initSerialConsole(false) returned (%v, %v), want non-nil", f, boot)
+		t.Fatalf("initSerialConsole(false, %q, fallback) = (%v, %v), want non-nil", consolePath, f, boot)
 	}
 	return consolePath, f, boot
+}
+
+func TestSetupLoggers(t *testing.T) {
+	origDefault := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(origDefault) })
+
+	for _, tc := range []struct {
+		name        string
+		cmdline     string
+		wantDisable bool
+	}{
+		{"hardened_gb300", "cros_efi confidential-space.hardened=true", true},
+		{"debug_gb300", "cros_efi confidential-space.hardened=false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cmdlinePath := filepath.Join(dir, "cmdline")
+			expPath := filepath.Join(dir, "experiment_data")
+			consolePath := filepath.Join(dir, "does-not-exist", "console")
+			if err := os.WriteFile(cmdlinePath, []byte(tc.cmdline), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(expPath, []byte(`{"GB300CCMode": true}`), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantDisable {
+				consolePath = filepath.Join(dir, "console")
+				if err := os.WriteFile(consolePath, nil, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f, boot, disabled, err := setupLoggers(cmdlinePath, expPath, consolePath, &bytes.Buffer{})
+			if f != nil {
+				defer f.Close()
+			}
+			if err != nil || disabled != tc.wantDisable || (f == nil) != tc.wantDisable || boot == nil {
+				t.Errorf("setupLoggers(%q, %q, %q, fallback) = (%v, %v, %v, %v), want disable=%v, err=nil",
+					cmdlinePath, expPath, consolePath, f, boot, disabled, err, tc.wantDisable)
+			}
+		})
+	}
+}
+
+func TestLoadLaunchSpec(t *testing.T) {
+	origDefault := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(origDefault) })
+
+	t.Run("hardened_gb300_disables_serial", func(t *testing.T) {
+		_, f, boot := openTestConsole(t)
+		cloud := &recordingLogger{}
+		dual := buildLauncherLogger(false, cloud, boot)
+		wantSpec := spec.LaunchSpec{Hardened: true, Experiments: experiments.Experiments{GB300CCMode: true}}
+		var fallback bytes.Buffer
+		gotSpec, gotLogger, gotConsole, err := loadLaunchSpec(func() (spec.LaunchSpec, error) { return wantSpec, nil }, cloud, dual, f, &fallback)
+		if err != nil || gotSpec.Hardened != wantSpec.Hardened || gotLogger != cloud || gotConsole != nil {
+			t.Errorf("loadLaunchSpec(%+v) = (%+v, %v, %v, %v), want hardened=%v, cloud logger, nil console, nil err",
+				wantSpec, gotSpec, gotLogger, gotConsole, err, wantSpec.Hardened)
+		}
+		if _, writeErr := f.Write([]byte("after close")); writeErr == nil {
+			t.Errorf("f.Write after loadLaunchSpec(%+v) = nil, want closed-file error", wantSpec)
+		}
+	})
+
+	t.Run("error_preserves_logger_and_console", func(t *testing.T) {
+		_, f, boot := openTestConsole(t)
+		defer f.Close()
+		cloud := &recordingLogger{}
+		dual := buildLauncherLogger(false, cloud, boot)
+		wantErr := errors.New("mds failed")
+		_, gotLogger, gotConsole, err := loadLaunchSpec(func() (spec.LaunchSpec, error) { return spec.LaunchSpec{}, wantErr }, cloud, dual, f, &bytes.Buffer{})
+		if !errors.Is(err, wantErr) || gotLogger != dual || gotConsole != f {
+			t.Errorf("loadLaunchSpec(err=%v) = (_, %v, %v, %v), want (%v, %v, %v)", wantErr, gotLogger, gotConsole, err, dual, f, wantErr)
+		}
+	})
 }
 
 func TestInitSerialConsole(t *testing.T) {
@@ -649,19 +730,23 @@ func TestInitSerialConsole(t *testing.T) {
 		var fallback bytes.Buffer
 		f, boot, err := initSerialConsole(true, missingConsole, &fallback)
 		if err != nil || f != nil || boot == nil {
-			t.Fatalf("initSerialConsole(true) = (%v, %v, %v), want (nil, non-nil, nil)", f, boot, err)
+			t.Fatalf("initSerialConsole(true, %q, fallback) = (%v, %v, %v), want (nil, non-nil, nil)", missingConsole, f, boot, err)
 		}
 
 		boot.Error("bootstrap cloud init error")
-		slog.Error("default slog flush error")
-		if got := fallback.String(); !strings.Contains(got, "bootstrap cloud init error") || !strings.Contains(got, "default slog flush error") {
-			t.Fatalf("fallback output = %q, want both bootstrap and default slog errors", got)
-		}
+		boot.Warn("bootstrap warning")
+		slog.Info("default slog info")
+		checkFallbackJSONLogs(t, fallback.String(), []wantJSONLog{
+			{"ERROR", "bootstrap cloud init error"},
+			{"WARNING", "bootstrap warning"},
+			{"INFO", "default slog info"},
+		})
 
 		cloud, serial := &recordingLogger{}, &recordingLogger{}
 		buildLauncherLogger(true, cloud, serial).Info("tenant secret")
 		if len(cloud.messages) != 1 || len(serial.messages) != 0 {
-			t.Fatalf("cloud=%v serial=%v, want 1 cloud and 0 serial messages", cloud.messages, serial.messages)
+			t.Errorf("buildLauncherLogger(true, cloud, serial).Info(%q) logged cloud=%v, serial=%v, want [tenant secret] and []",
+				"tenant secret", cloud.messages, serial.messages)
 		}
 	})
 
@@ -669,7 +754,7 @@ func TestInitSerialConsole(t *testing.T) {
 		missingConsole := filepath.Join(t.TempDir(), "does-not-exist", "console")
 		f, boot, err := initSerialConsole(false, missingConsole, &bytes.Buffer{})
 		if err == nil || f != nil || boot != nil {
-			t.Fatalf("initSerialConsole(false, missing) = (%v, %v, %v), want (nil, nil, error)", f, boot, err)
+			t.Errorf("initSerialConsole(false, %q, fallback) = (%v, %v, %v), want (nil, nil, non-nil error)", missingConsole, f, boot, err)
 		}
 	})
 
@@ -685,10 +770,10 @@ func TestInitSerialConsole(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(raw), "Serial Console logger initialized") || !strings.Contains(string(raw), "debug message") {
-			t.Fatalf("console output = %q, want init and debug messages", string(raw))
+			t.Errorf("buildLauncherLogger(false, cloud, boot) console output = %q, want init and debug messages", string(raw))
 		}
 		if len(cloud.messages) != 1 {
-			t.Fatalf("cloud messages = %v, want 1", cloud.messages)
+			t.Errorf("buildLauncherLogger(false, cloud, boot) cloud messages = %v, want [debug message]", cloud.messages)
 		}
 	})
 }
@@ -710,10 +795,10 @@ func TestDisableSerialForSpecHardenedGB300(t *testing.T) {
 		var fallback bytes.Buffer
 		gotLogger, gotConsole := disableSerialForSpec(ls, cloud, dual, f, &fallback)
 		if gotConsole != nil {
-			t.Fatalf("disableSerialForSpec console = %v, want nil", gotConsole)
+			t.Errorf("disableSerialForSpec(%+v, ...) console = %v, want nil", ls, gotConsole)
 		}
 		if _, writeErr := f.Write([]byte("after close")); writeErr == nil {
-			t.Fatalf("expected original serial console handle to be closed")
+			t.Errorf("f.Write after disableSerialForSpec(%+v, ...) = nil, want closed-file error", ls)
 		}
 		gotLogger.Info("must not reach serial")
 		slog.Error("default slog must not reach serial")
@@ -723,13 +808,13 @@ func TestDisableSerialForSpecHardenedGB300(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(afterBytes) != string(beforeBytes) {
-			t.Fatalf("console modified after disableSerialForSpec: got %q, want %q", string(afterBytes), string(beforeBytes))
+			t.Errorf("disableSerialForSpec(%+v, ...) console output = %q, want %q", ls, string(afterBytes), string(beforeBytes))
 		}
-		if !strings.Contains(fallback.String(), "default slog must not reach serial") {
-			t.Fatalf("fallback output = %q, want default slog message", fallback.String())
-		}
+		checkFallbackJSONLogs(t, fallback.String(), []wantJSONLog{
+			{"ERROR", "default slog must not reach serial"},
+		})
 		if len(cloud.messages) != 1 || cloud.messages[0] != "must not reach serial" {
-			t.Fatalf("cloud messages = %v, want [must not reach serial]", cloud.messages)
+			t.Errorf("disableSerialForSpec(%+v, ...) cloud messages = %v, want [must not reach serial]", ls, cloud.messages)
 		}
 	})
 
@@ -739,12 +824,12 @@ func TestDisableSerialForSpecHardenedGB300(t *testing.T) {
 		var fallback bytes.Buffer
 		gotLogger, gotConsole := disableSerialForSpec(ls, cloud, cloud, nil, &fallback)
 		if gotConsole != nil || gotLogger != cloud {
-			t.Fatalf("disableSerialForSpec(nil) = (%v, %v), want (%v, nil)", gotLogger, gotConsole, cloud)
+			t.Errorf("disableSerialForSpec(%+v, ..., nil, fallback) = (%v, %v), want (%v, nil)", ls, gotLogger, gotConsole, cloud)
 		}
 		slog.Error("hardened nil console fallback")
-		if !strings.Contains(fallback.String(), "hardened nil console fallback") {
-			t.Fatalf("fallback output = %q, want slog message", fallback.String())
-		}
+		checkFallbackJSONLogs(t, fallback.String(), []wantJSONLog{
+			{"ERROR", "hardened nil console fallback"},
+		})
 	})
 }
 
@@ -766,7 +851,7 @@ func TestDisableSerialForSpecPreservesSerial(t *testing.T) {
 			dual := buildLauncherLogger(false, cloud, boot)
 			gotLogger, gotConsole := disableSerialForSpec(tc.ls, cloud, dual, f, &bytes.Buffer{})
 			if gotConsole != f || gotLogger != dual {
-				t.Fatalf("%s should keep dual logger and serial console handle", tc.name)
+				t.Errorf("disableSerialForSpec(%+v, ...) = (%v, %v), want (%v, %v)", tc.ls, gotLogger, gotConsole, dual, f)
 			}
 		})
 	}
