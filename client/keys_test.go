@@ -322,8 +322,8 @@ func TestTrySetCertificateFromNvram(t *testing.T) {
 			}
 
 			// Confirm whether a cert read error was set in the key.
-			if (k.CertReadErr != nil) != tc.wantCertReadErr {
-				t.Errorf("trySetCertificateFromNvram() set CertReadErr=%v, wantCertReadErr=%v", k.CertReadErr, tc.wantCertReadErr)
+			if (k.certReadErr != nil) != tc.wantCertReadErr {
+				t.Errorf("trySetCertificateFromNvram() set CertReadErr=%v, wantCertReadErr=%v", k.certReadErr, tc.wantCertReadErr)
 			}
 
 			// If there were no errors, confirm that the cert was set in the key.
