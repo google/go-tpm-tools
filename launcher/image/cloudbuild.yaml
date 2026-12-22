@@ -9,23 +9,23 @@ substitutions:
   '_VM_SERVICE_ACCOUNT': 'default'
 
 steps:
-  - name: 'gcr.io/cos-cloud/cos-customizer'
+  - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['start-image-build',
            '-build-context=launcher/image',
            '-gcs-bucket=${_BUCKET_NAME}',
            '-gcs-workdir=customizer-${BUILD_ID}',
            '-image-name=${_BASE_IMAGE}',
            '-image-project=${_BASE_IMAGE_PROJECT}']
-  - name: 'gcr.io/cos-cloud/cos-customizer'
+  - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['run-script',
            '-script=preload.sh',
            '-env=IMAGE_ENV=${_IMAGE_ENV}']
-  - name: 'gcr.io/cos-cloud/cos-customizer'
+  - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['seal-oem']
-  - name: 'gcr.io/cos-cloud/cos-customizer'
+  - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['run-script',
            '-script=fixup_oem.sh']
-  - name: 'gcr.io/cos-cloud/cos-customizer'
+  - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['finish-image-build',
            '-oem-size=500M',
            '-disk-size-gb=11',
