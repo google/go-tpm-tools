@@ -36,6 +36,7 @@ steps:
            '-licenses=projects/confidential-space-images/global/licenses/ek-certificate-license',
            '-zone=us-west1-a',
            '-machine-type=n2d-standard-2',
+           '-disk-type=pd-ssd',
            '-service-account=${_VM_SERVICE_ACCOUNT}',
            '-project=${PROJECT_ID}']
 
