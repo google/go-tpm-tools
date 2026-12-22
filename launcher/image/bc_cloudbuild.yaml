@@ -1,6 +1,7 @@
 substitutions:
   '_ACOS_BUCKET_NAME': ''
   '_BASE_IMAGE': ''
+  '_BASE_IMAGE_GUEST_OS_FEATURES': ''
   '_BASE_IMAGE_PROJECT': ''
   '_BASE_IMAGE_SHA256': ''
   '_BUCKET_NAME': ''
@@ -264,25 +265,13 @@ steps:
            '/workspace/workload-licenses.tar.gz',
            'gs://${_BUCKET_NAME}/oem-preloader-${BUILD_ID}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz']
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
-    id: 'FetchBaseImageFeatures'
-    waitFor: ['-']
-    entrypoint: 'sh'
-    args:
-      - '-c'
-      - |
-        gcloud compute images describe ${_BASE_IMAGE} --project=${_BASE_IMAGE_PROJECT} --format="value(guestOsFeatures.type)" | paste -sd, - | tr ';' ',' | tr -d '\n' > /workspace/features.txt
-        sed -i 's/FEATURE_TYPE_UNSPECIFIED//g' /workspace/features.txt
-        sed -i 's/SECURE_BOOT//g' /workspace/features.txt
-        sed -i 's/,,/,/g' /workspace/features.txt
-        sed -i 's/^,//; s/,$//' /workspace/features.txt
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'CreateGCEImage'
-    waitFor: ['UploadToGCS', 'FetchBaseImageFeatures']
+    waitFor: ['UploadToGCS']
     entrypoint: 'sh'
     args:
       - '-c'
       - |
-        FEATURES=$$(cat /workspace/features.txt)
+        FEATURES="${_BASE_IMAGE_GUEST_OS_FEATURES}"
         if [ -z "$$FEATURES" ]; then
           FEATURES="UEFI_COMPATIBLE"
         fi
