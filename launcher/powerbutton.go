@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -249,39 +249,57 @@ func (p *powerButtonListener) waitForShutdown() error {
 	}
 }
 
-// hostShutdown returns a channel that is closed when the host shuts down the VM.
-func hostShutdown(ctx context.Context, hardened bool, powerButton *powerButtonListener, logger logging.Logger) <-chan struct{} {
-	shutdown := make(chan struct{})
+// openPowerButton opens the power button device. Tests replace it so they never
+// read the power button of the test machine.
+var openPowerButton = newPowerButtonListener
 
-	// In a hardened image, the launcher monitors the power button to detect a shutdown.
-	if hardened {
-		// May be nil if listener initialization failed, which is not critical and is logged at that time.
-		if powerButton != nil {
-			go func() {
-				if err := powerButton.waitForShutdown(); err != nil {
-					if !errors.Is(err, os.ErrClosed) {
-						logger.Error(err.Error())
-					}
-					return
-				}
-				close(shutdown)
-			}()
-		}
-		return shutdown
+// powerButtonShutdown returns a channel that is closed when the ACPI power
+// button is pressed (used on hardened images). The caller must call stop to
+// close the power button device.
+func powerButtonShutdown(logger logging.Logger) (shutdown <-chan struct{}, stop func()) {
+	ch := make(chan struct{})
+	powerButton, err := openPowerButton(logger)
+	if err != nil {
+		// Not critical: the workload gets no SIGTERM on VM shutdown.
+		logger.Error(err.Error())
+		return ch, func() {}
 	}
-
-	// In a debug image, logind sends SIGTERM to the launcher.
 	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGTERM)
+		if err := powerButton.waitForShutdown(); err != nil {
+			if !errors.Is(err, os.ErrClosed) {
+				logger.Error(err.Error())
+			}
+			return
+		}
+		close(ch)
+	}()
+	return ch, sync.OnceFunc(func() {
+		if err := powerButton.Close(); err != nil {
+			logger.Error("failed to close power button listener", "err", err.Error())
+		}
+	})
+}
+
+// signalShutdown returns a channel that is closed when SIGTERM is received
+// (used on debug images, where logind sends SIGTERM). The caller must call
+// stop to unregister the signal handler.
+func signalShutdown(logger logging.Logger) (shutdown <-chan struct{}, stop func()) {
+	ch := make(chan struct{})
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
 		defer signal.Stop(sig)
 
 		select {
-		case <-ctx.Done():
+		case <-done:
 		case s := <-sig:
 			logger.Info("received a signal", "sig", s)
-			close(shutdown)
+			close(ch)
 		}
 	}()
-	return shutdown
+	return ch, sync.OnceFunc(func() {
+		signal.Stop(sig)
+		close(done)
+	})
 }

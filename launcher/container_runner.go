@@ -53,7 +53,7 @@ type ContainerRunner struct {
 	logger           logging.Logger
 	deviceROTManager *device.ROTManager
 	serialConsole    *os.File
-	powerButton      *powerButtonListener // Populated only for a hardened image
+	shutdown         <-chan struct{} // Closed on VM shutdown
 	cni              gocni.CNI
 }
 
@@ -112,6 +112,7 @@ type RunnerConfig struct {
 	LaunchSpec       spec.LaunchSpec
 	Logger           logging.Logger
 	SerialConsole    *os.File
+	Shutdown         <-chan struct{} // Closed on VM shutdown
 }
 
 // NewRunner returns a runner.
@@ -226,14 +227,6 @@ func NewRunner(ctx context.Context, cfg *RunnerConfig) (*ContainerRunner, error)
 				len(containerSpec.Process.Args), len(launchSpec.Cmd))
 	}
 
-	var powerButton *powerButtonListener
-	if launchSpec.Hardened {
-		powerButton, err = newPowerButtonListener(logger)
-		if err != nil {
-			logger.Error(err.Error())
-		}
-	}
-
 	var cni gocni.CNI
 	if launchSpec.NonrootContainer {
 		if cni, err = newCNI(); err != nil {
@@ -248,7 +241,7 @@ func NewRunner(ctx context.Context, cfg *RunnerConfig) (*ContainerRunner, error)
 		logger:           logger,
 		deviceROTManager: cfg.DeviceROTManager,
 		serialConsole:    serialConsole,
-		powerButton:      powerButton,
+		shutdown:         cfg.Shutdown,
 		cni:              cni,
 	}, nil
 }
@@ -662,8 +655,7 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 	defer r.deleteTask(ctx, task)
 
-	shutdown := hostShutdown(ctx, r.launchSpec.Hardened, r.powerButton, r.logger)
-	r.enableGracefulShutdown(ctx, shutdown, task)
+	r.enableGracefulShutdown(ctx, r.shutdown, task)
 
 	// Opening ports.
 	// Workload-requested ports are in the image config, and the container IP address can be obtained after the CNI setup.
@@ -878,12 +870,6 @@ func getImageConfig(ctx context.Context, image containerd.Image) (v1.ImageConfig
 
 // Close the container runner
 func (r *ContainerRunner) Close(ctx context.Context) {
-	if r.powerButton != nil {
-		if err := r.powerButton.Close(); err != nil {
-			r.logger.Error("failed to close power button listener", "err", err.Error())
-		}
-	}
-
 	// close the agent
 	r.attestAgent.Close()
 
