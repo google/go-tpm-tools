@@ -285,6 +285,7 @@ func getSignatureDiscoveryClient(cdClient ContainerdClient, mdsClient *metadata.
 	}
 	imageFetcher := func(ctx context.Context, imageRef string, opts ...containerd.RemoteOpt) (containerd.Image, error) {
 		image, err := pullImageWithRetries(
+			ctx,
 			func() (containerd.Image, error) {
 				return cdClient.Pull(ctx, imageRef, opts...)
 			},
