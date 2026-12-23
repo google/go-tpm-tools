@@ -13,13 +13,16 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func pullImageWithRetries(f func() (containerd.Image, error), retry func() backoff.BackOff) (containerd.Image, error) {
+func pullImageWithRetries(ctx context.Context, f func() (containerd.Image, error), retry func() backoff.BackOff) (containerd.Image, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to pull image with retries, the last error is: %w", err)
+	}
 	var err error
 	var image containerd.Image
 	err = backoff.Retry(func() error {
 		image, err = f()
 		return err
-	}, retry())
+	}, backoff.WithContext(retry(), ctx))
 	if err != nil {
 		return nil, fmt.Errorf("failed to pull image with retries, the last error is: %w", err)
 	}
@@ -34,6 +37,7 @@ func initImage(ctx context.Context, cdClient ContainerdClient, launchSpec spec.L
 
 	remoteOpt := containerd.WithResolver(registryauth.Resolver(accessToken, googleClient))
 	image, err := pullImageWithRetries(
+		ctx,
 		func() (containerd.Image, error) {
 			return cdClient.Pull(ctx, launchSpec.ImageRef, containerd.WithPullUnpack, remoteOpt)
 		},
