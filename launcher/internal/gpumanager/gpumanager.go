@@ -20,7 +20,7 @@ const (
 	// reloads the driver, which takes a few minutes.
 	DefaultTimeout = 20 * time.Minute
 	// DefaultPollInterval is how often GetHealthz is called.
-	DefaultPollInterval = 5 * time.Second
+	DefaultPollInterval = time.Second
 
 	rpcTimeout = 10 * time.Second
 )
