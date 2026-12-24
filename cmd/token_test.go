@@ -39,8 +39,6 @@ func TestTokenWithGCEAK(t *testing.T) {
 		if err := setGCEAKCertTemplate(t, rwc, algo, gceAkTemplate); err != nil {
 			t.Fatalf("failed to set GCE AK cert template for %s: %v", algo, err)
 		}
-		defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-		defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
 	}
 	tests := []struct {
 		name string
@@ -129,8 +127,6 @@ func TestCopiedCustomEventLogFile(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
 
 	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
 	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
@@ -181,9 +177,6 @@ func TestParseTokenFlagsReadsEventLogFile(t *testing.T) {
 	}
 }
 
-// Need to call tpm2.NVUndefinespace twice on the handle with authHandle tpm2.HandlePlatform.
-// e.g defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(client.GceAKTemplateNVIndexRSA))
-// defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(client.GceAKCertNVIndexRSA))
 func setGCEAKCertTemplate(tb testing.TB, rwc io.ReadWriteCloser, algo string, akTemplate []byte) error {
 	var err error
 	// Write AK template to NV memory
@@ -263,8 +256,6 @@ func TestTokenCmdOutputPath(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[algo]))
-	defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getCertIndex[algo]))
 
 	var dummyMetaInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
 	mockMdsServer, err := util.NewMetadataServer(dummyMetaInstance)
