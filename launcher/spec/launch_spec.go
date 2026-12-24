@@ -46,8 +46,6 @@ const (
 	Always    RestartPolicy = "Always"
 	OnFailure RestartPolicy = "OnFailure"
 	Never     RestartPolicy = "Never"
-	// experimentDataFile defines where the experiment sync output data is expected to be.
-	experimentDataFile = "experiment_data"
 	// binaryPath contains the path to the experiments binary.
 	binaryPath = "/usr/share/oem/confidential_space/confidential_space_experiments"
 )
@@ -66,6 +64,12 @@ func (l LogRedirectLocation) isValid() error {
 
 func (l LogRedirectLocation) enabled() bool {
 	return l != Nowhere
+}
+
+// UsesSerial reports whether the redirect location writes container output to
+// the serial console (/dev/console).
+func (l LogRedirectLocation) UsesSerial() bool {
+	return l == Everywhere || l == Serial
 }
 
 // LogRedirectLocation acceptable values.
@@ -374,13 +378,24 @@ func (s *LaunchSpec) LogFriendly() LaunchSpec {
 // ImageRef (tee-image-reference) is required, will return an error if
 // ImageRef is not presented in the metadata.
 func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.Client) (LaunchSpec, error) {
+	expPath := path.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+	return getLaunchSpec(ctx, logger, client, expPath, readCmdline)
+}
+
+func getLaunchSpec(
+	ctx context.Context,
+	logger logging.Logger,
+	client *metadata.Client,
+	expPath string,
+	getCmdline func() (string, error),
+) (LaunchSpec, error) {
 	data, err := client.GetWithContext(ctx, instanceAttributesQuery)
 	if err != nil {
 		return LaunchSpec{}, err
 	}
 
 	spec := &LaunchSpec{}
-	spec.Experiments = fetchExperiments(logger)
+	spec.Experiments = fetchExperiments(logger, expPath)
 	if err := spec.UnmarshalJSON([]byte(data)); err != nil {
 		return LaunchSpec{}, err
 	}
@@ -417,13 +432,46 @@ func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.
 		return LaunchSpec{}, err
 	}
 
-	kernelCmd, err := readCmdline()
+	kernelCmd, err := getCmdline()
 	if err != nil {
 		return LaunchSpec{}, err
 	}
-	spec.Hardened = isHardened(kernelCmd)
+	// On GB300 CC mode, fail closed (hardened) if the cmdline token is missing
+	// or ambiguous; other platforms default to debug unless explicitly hardened.
+	if spec.Experiments.GB300CCMode {
+		spec.Hardened = !IsDebugCmdline(kernelCmd)
+	} else {
+		spec.Hardened = isHardened(kernelCmd)
+	}
+
+	if err := validateGB300LogRedirect(spec); err != nil {
+		return LaunchSpec{}, err
+	}
 
 	return *spec, nil
+}
+
+func validateGB300LogRedirect(s *LaunchSpec) error {
+	if s.Hardened && s.Experiments.GB300CCMode && s.LogRedirect.UsesSerial() {
+		return fmt.Errorf("serial log redirection (%s=%q) is not allowed on hardened GB300 CC images; use %q or %q",
+			logRedirectKey, s.LogRedirect, CloudLogging, Nowhere)
+	}
+	return nil
+}
+
+// IsDebugCmdline reports whether kernelCmd unambiguously selects a debug image
+// (confidential-space.hardened=false with no conflicting
+// confidential-space.hardened tokens).
+func IsDebugCmdline(kernelCmd string) bool {
+	foundFalse := false
+	for _, arg := range strings.Fields(kernelCmd) {
+		if arg == "confidential-space.hardened=false" {
+			foundFalse = true
+		} else if arg == "confidential-space.hardened" || strings.HasPrefix(arg, "confidential-space.hardened=") {
+			return false
+		}
+	}
+	return foundFalse
 }
 
 func isHardened(kernelCmd string) bool {
@@ -435,8 +483,7 @@ func isHardened(kernelCmd string) bool {
 	return false
 }
 
-func fetchExperiments(logger logging.Logger) experiments.Experiments {
-	experimentsFile := path.Join(launcherfile.HostTmpPath, experimentDataFile)
+func fetchExperiments(logger logging.Logger, experimentsFile string) experiments.Experiments {
 
 	var e experiments.Experiments
 	// If a pre-loaded experiments file already exists (e.g. for BC mode),

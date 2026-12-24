@@ -610,6 +610,10 @@ func defaultRetryPolicy() *backoff.ExponentialBackOff {
 // Run the container
 // Container output will always be redirected to logger writer for now
 func (r *ContainerRunner) Run(ctx context.Context) error {
+	if r.launchSpec.LogRedirect.UsesSerial() && r.serialConsole == nil {
+		return fmt.Errorf("serial log redirection (%q) is unavailable because the serial console is disabled", r.launchSpec.LogRedirect)
+	}
+
 	// Note start time for workload setup.
 	start := time.Now()
 
