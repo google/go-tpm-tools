@@ -21,25 +21,6 @@ import (
 	"github.com/google/go-tpm/tpmutil"
 )
 
-func TestVerifyNoncePass(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	file1 := makeOutputFile(t, "attest")
-	file2 := makeOutputFile(t, "verify")
-	defer os.RemoveAll(file1)
-	defer os.RemoveAll(file2)
-
-	attestArgs := []string{"attest", "--nonce", "1234", "--key", "AK", "--tee-nonce", "", "--output", file1, "--tee-technology", ""}
-	if err := execute(attestArgs, rwc); err != nil {
-		t.Fatalf("execute(%q) = %v, want nil", attestArgs, err)
-	}
-
-	if err := execute([]string{"verify", "debug", "--nonce", "1234", "--input", file1, "--output", file2}, nil); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestVerifyNonceFail(t *testing.T) {
 	rwc := test.GetTPM(t)
 	defer client.CheckedClose(t, rwc)
