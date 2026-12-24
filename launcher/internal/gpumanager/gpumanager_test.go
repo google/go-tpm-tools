@@ -11,15 +11,17 @@ import (
 	"time"
 
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
+	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc"
 )
 
 type testLogger struct {
+	infos [][]any
 	warns []string
 }
 
-func (l *testLogger) Info(string, ...any)       {}
-func (l *testLogger) Warn(msg string, _ ...any) { l.warns = append(l.warns, msg) }
+func (l *testLogger) Info(_ string, args ...any) { l.infos = append(l.infos, args) }
+func (l *testLogger) Warn(msg string, _ ...any)  { l.warns = append(l.warns, msg) }
 
 // step is one scripted GetHealthz result.
 type step struct {
@@ -122,6 +124,53 @@ func TestWaitForReady(t *testing.T) {
 				}
 				if got := len(logger.warns) > 0; got != tc.wantWarned {
 					t.Errorf("waitForReady() logged a warning = %v, want %v", got, tc.wantWarned)
+				}
+			})
+		})
+	}
+}
+
+func TestWaitForReadyLogsPollResult(t *testing.T) {
+	const pollInterval = 20 * time.Second
+	unavailable := step{err: errors.New("connection refused")}
+	pending := healthStep(gpumanagerpb.HealthState_HEALTH_STATE_PENDING, "")
+	ready := healthStep(gpumanagerpb.HealthState_HEALTH_STATE_READY, "")
+	testCases := []struct {
+		name  string
+		steps []step // One per pollInterval.
+		want  [][]any
+	}{
+		{
+			name:  "when it changes",
+			steps: []step{unavailable, unavailable, pending, pending, unavailable, ready},
+			want: [][]any{
+				{"error", "connection refused", "elapsed", "0s"},
+				{"state", "HEALTH_STATE_PENDING", "elapsed", "40s"},
+				{"error", "connection refused", "elapsed", "1m20s"},
+				{"state", "HEALTH_STATE_READY", "elapsed", "1m40s"},
+			},
+		},
+		{
+			name:  "once per progressLogInterval while steady",
+			steps: []step{pending, pending, pending, pending, pending, pending, pending, ready},
+			want: [][]any{
+				{"state", "HEALTH_STATE_PENDING", "elapsed", "0s"},
+				{"state", "HEALTH_STATE_PENDING", "elapsed", "1m0s"},
+				{"state", "HEALTH_STATE_PENDING", "elapsed", "2m0s"},
+				{"state", "HEALTH_STATE_READY", "elapsed", "2m20s"},
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				healthz, _ := scripted(tc.steps...)
+				logger := &testLogger{}
+				if err := waitForReady(t.Context(), healthz, time.Hour, pollInterval, logger); err != nil {
+					t.Fatalf("waitForReady() = %v, want nil", err)
+				}
+				if diff := cmp.Diff(tc.want, logger.infos); diff != "" {
+					t.Errorf("waitForReady() logs mismatch (-want +got):\n%s", diff)
 				}
 			})
 		})

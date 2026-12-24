@@ -23,6 +23,8 @@ const (
 	DefaultPollInterval = 5 * time.Second
 
 	rpcTimeout = 10 * time.Second
+	// progressLogInterval is how often a steady GetHealthz result is logged again.
+	progressLogInterval = time.Minute
 )
 
 // Logger is the subset of the launcher logger used here.
@@ -59,20 +61,34 @@ func waitForReady(ctx context.Context, healthz healthzFunc, timeout, pollInterva
 	defer cancel()
 
 	start := time.Now()
-	var lastErr error
-	lastState := gpumanagerpb.HealthState_HEALTH_STATE_UNSPECIFIED
+	var (
+		lastErr   error
+		lastState = gpumanagerpb.HealthState_HEALTH_STATE_UNSPECIFIED
+		logged    string // The health state or GetHealthz error last logged.
+		lastLog   time.Time
+	)
 	for {
 		rpcCtx, rpcCancel := context.WithTimeout(ctx, rpcTimeout)
 		resp, err := healthz(rpcCtx)
 		rpcCancel()
 		lastErr = err
+
+		key, value := "state", resp.GetHealthState().String()
+		if err != nil {
+			key, value = "error", err.Error()
+		}
+		// Every log call writes to the serial console and flushes Cloud Logging.
+		// Log the poll result when it changes and otherwise only once per
+		// progressLogInterval. Pass strings because Cloud Logging encodes an
+		// error as {} and a time.Duration as nanoseconds.
+		if value != logged || time.Since(lastLog) >= progressLogInterval {
+			logger.Info("gpu-manager health", key, value, "elapsed", time.Since(start).Round(time.Second).String())
+			logged, lastLog = value, time.Now()
+		}
+
 		if err == nil {
-			state := resp.GetHealthState()
-			if state != lastState {
-				logger.Info("gpu-manager health state changed", "state", state.String(), "elapsed", time.Since(start).Round(time.Second).String())
-				lastState = state
-			}
-			switch state {
+			lastState = resp.GetHealthState()
+			switch lastState {
 			case gpumanagerpb.HealthState_HEALTH_STATE_READY:
 				if msg := resp.GetErrorMessage(); msg != "" {
 					// Non-fatal: BMSAI is enabled, but a diagnostic failed.
