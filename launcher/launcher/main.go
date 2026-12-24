@@ -17,6 +17,7 @@ import (
 	"cloud.google.com/go/auth/httptransport"
 	"cloud.google.com/go/compute/metadata"
 	"github.com/google/go-tpm-tools/launcher"
+	"github.com/google/go-tpm-tools/launcher/internal/gpu"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 	"github.com/google/go-tpm-tools/launcher/launcherfile"
 	"github.com/google/go-tpm-tools/launcher/spec"
@@ -40,8 +41,11 @@ var rcMessage = map[int]string{
 // BuildCommit shows the commit when building the binary, set by -ldflags when building
 var BuildCommit = "dev"
 
-// prebuiltModulesDigest is the SHA-256 digest of the prebuilt GPU kernel modules archive for the base COS image, set by -ldflags when building.
+// prebuiltModulesDigest is the SHA-256 digest of the prebuilt GPU kernel modules archive (595.112.07) for the base COS image, set by -ldflags when building.
 var prebuiltModulesDigest string
+
+// h100PrebuiltModulesDigest is the SHA-256 digest of the prebuilt GPU kernel modules archive (595.58.03, H100) for the base COS image, set by -ldflags when building.
+var h100PrebuiltModulesDigest string
 
 const serialConsoleFile = "/dev/console"
 
@@ -161,7 +165,11 @@ func main() {
 			logger.Info(exitMessage, "exit_code", exitCode)
 		}
 	}()
-	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
+	prebuiltModulesDigests := gpu.PrebuiltModulesDigests{
+		Driver595_58_03:  h100PrebuiltModulesDigest,
+		Driver595_112_07: prebuiltModulesDigest,
+	}
+	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigests); err != nil {
 		logger.Error(err.Error())
 		var tpmOpenErr *launcher.TPMOpenError
 		if errors.As(err, &tpmOpenErr) {
