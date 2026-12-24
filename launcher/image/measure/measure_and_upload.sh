@@ -28,7 +28,7 @@ trap 'rm -rf "${work_dir}"' EXIT
 
 if [[ "${disk}" == gs://* ]]; then
   echo "Downloading ${disk}"
-  gcloud storage cat "${disk}" | tar -xz -C "${work_dir}" disk.raw
+  gcloud storage cat "${disk}" | tar -I pigz -x -C "${work_dir}" disk.raw
   disk="${work_dir}/disk.raw"
 fi
 
