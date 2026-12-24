@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-tpm-tools/verifier/util"
 	"github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpmutil"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestVerifyNoncePass(t *testing.T) {
@@ -283,5 +284,35 @@ func TestVerifyDebugRejectsUnknownFormat(t *testing.T) {
 	args := []string{"verify", "debug", "--nonce", "1234", "--format", "json"}
 	if err := execute(args, nil); !errors.Is(err, errUnknownFormat) {
 		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownFormat)
+	}
+}
+
+func TestVerifyDebugRejectsMismatchedFormat(t *testing.T) {
+	// The command fails when it parses the input. The attestation does not need to be valid.
+	attestation := &pb.Attestation{AkPub: []byte("ak public area")}
+
+	tests := []struct {
+		name         string
+		attestFormat outputFormat
+		verifyFormat string
+	}{
+		{name: "binarypb_as_textproto", attestFormat: outputFormatBinaryPB, verifyFormat: "textproto"},
+		{name: "textproto_as_binarypb", attestFormat: outputFormatTextproto, verifyFormat: "binarypb"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := formatAttestation(attestation, tc.attestFormat)
+			if err != nil {
+				t.Fatalf("formatAttestation(%q) = %v, want nil", tc.attestFormat, err)
+			}
+			input := filepath.Join(t.TempDir(), "attestation")
+			if err := os.WriteFile(input, report, 0644); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"verify", "debug", "--nonce", "1234", "--input", input, "--output", os.DevNull, "--format", tc.verifyFormat}
+			if err := execute(args, nil); !errors.Is(err, proto.Error) {
+				t.Errorf("execute(%q) = %v, want a proto parsing error", args, err)
+			}
+		})
 	}
 }
