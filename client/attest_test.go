@@ -169,19 +169,22 @@ func TestSevSnpQuoteProvider(t *testing.T) {
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			att, err := ak.Attest(tc.opts)
-			if (err == nil && tc.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("Attest(%v) = %v, want %q", tc.opts, err, tc.wantErr)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Attest(%v) = %v, want error containing %q", tc.opts, err, tc.wantErr)
+				}
+				return
 			}
-			// Successful attestation should include a SEV-SNP attestation.
-			if err == nil {
-				snp, ok := att.GetTeeAttestation().(*pb.Attestation_SevSnpAttestation)
-				if !ok {
-					t.Fatalf("Attestation missing SEV-SNP attestation: %v", att.GetTeeAttestation())
-				}
-				report := snp.SevSnpAttestation.Report
-				if !bytes.Equal(report.GetReportData(), tc.wantReportData[:]) {
-					t.Fatalf("SEV-SNP nonces differ. Got %v, want %v", report.GetReportData(), tc.wantReportData)
-				}
+			if err != nil {
+				t.Fatalf("Attest(%v) = %v, want nil", tc.opts, err)
+			}
+			snp, ok := att.GetTeeAttestation().(*pb.Attestation_SevSnpAttestation)
+			if !ok {
+				t.Fatalf("Attestation missing SEV-SNP attestation: %v", att.GetTeeAttestation())
+			}
+			report := snp.SevSnpAttestation.Report
+			if !bytes.Equal(report.GetReportData(), tc.wantReportData[:]) {
+				t.Fatalf("SEV-SNP nonces differ. Got %v, want %v", report.GetReportData(), tc.wantReportData)
 			}
 		})
 	}
@@ -201,39 +204,24 @@ func TestTdxDevice(t *testing.T) {
 	copy(someNonce64[:], someNonce)
 	var nonce64 [64]byte
 	copy(nonce64[:], []byte("noncey business"))
-	tdxTestDevice := tgtestclient.GetTdxGuest([]tgtest.TestCase{
-		{
-			Input: someNonce64,
-			Quote: tgtestdata.RawQuote,
-		},
-		{
-			Input: nonce64,
-			Quote: tgtestdata.RawQuote,
-		},
-	}, t)
-	defer tdxTestDevice.Close()
 
 	testcases := []struct {
 		name           string
 		opts           AttestOpts
+		useDevice      bool
 		wantReportData [64]byte
 		wantErr        string
 	}{
 		{
-			name: "Happy case no nonce",
-			opts: AttestOpts{
-				Nonce:     someNonce,
-				TEEDevice: &TdxDevice{tdxTestDevice},
-			},
+			name:           "Happy case no nonce",
+			opts:           AttestOpts{Nonce: someNonce},
+			useDevice:      true,
 			wantReportData: someNonce64,
 		},
 		{
-			name: "Happy case with nonce",
-			opts: AttestOpts{
-				Nonce:     someNonce,
-				TEEDevice: &TdxDevice{tdxTestDevice},
-				TEENonce:  nonce64[:],
-			},
+			name:           "Happy case with nonce",
+			opts:           AttestOpts{Nonce: someNonce, TEENonce: nonce64[:]},
+			useDevice:      true,
 			wantReportData: nonce64,
 		},
 		{
@@ -247,16 +235,30 @@ func TestTdxDevice(t *testing.T) {
 	}
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			att, err := ak.Attest(tc.opts)
-			if (err == nil && tc.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("Attest(%v) = %v, want %q", tc.opts, err, tc.wantErr)
+			opts := tc.opts
+			if tc.useDevice {
+				// The fake only returns a quote for wantReportData.
+				tdxTestDevice := tgtestclient.GetTdxGuest([]tgtest.TestCase{
+					{
+						Input: tc.wantReportData,
+						Quote: tgtestdata.RawQuote,
+					},
+				}, t)
+				defer tdxTestDevice.Close()
+				opts.TEEDevice = &TdxDevice{tdxTestDevice}
 			}
-			// Successful attestation should include a TDX attestation.
-			if err == nil {
-				_, ok := att.GetTeeAttestation().(*pb.Attestation_TdxAttestation)
-				if !ok {
-					t.Fatalf("Attestation missing TDX attestation: %v", att.GetTeeAttestation())
+			att, err := ak.Attest(opts)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Attest(%v) = %v, want error containing %q", opts, err, tc.wantErr)
 				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Attest(%v) = %v, want nil", opts, err)
+			}
+			if _, ok := att.GetTeeAttestation().(*pb.Attestation_TdxAttestation); !ok {
+				t.Fatalf("Attestation missing TDX attestation: %v", att.GetTeeAttestation())
 			}
 		})
 	}
@@ -276,38 +278,24 @@ func TestTdxQuoteProvider(t *testing.T) {
 	copy(someNonce64[:], someNonce)
 	var nonce64 [64]byte
 	copy(nonce64[:], []byte("noncey business"))
-	mockTdxQuoteProvider := tgtestclient.GetMockTdxQuoteProvider([]tgtest.TestCase{
-		{
-			Input: someNonce64,
-			Quote: tgtestdata.RawQuote,
-		},
-		{
-			Input: nonce64,
-			Quote: tgtestdata.RawQuote,
-		},
-	}, t)
 
 	testcases := []struct {
 		name           string
 		opts           AttestOpts
+		useProvider    bool
 		wantReportData [64]byte
 		wantErr        string
 	}{
 		{
-			name: "Happy case no nonce",
-			opts: AttestOpts{
-				Nonce:     someNonce,
-				TEEDevice: &TdxQuoteProvider{mockTdxQuoteProvider},
-			},
+			name:           "Happy case no nonce",
+			opts:           AttestOpts{Nonce: someNonce},
+			useProvider:    true,
 			wantReportData: someNonce64,
 		},
 		{
-			name: "Happy case with nonce",
-			opts: AttestOpts{
-				Nonce:     someNonce,
-				TEEDevice: &TdxQuoteProvider{mockTdxQuoteProvider},
-				TEENonce:  nonce64[:],
-			},
+			name:           "Happy case with nonce",
+			opts:           AttestOpts{Nonce: someNonce, TEENonce: nonce64[:]},
+			useProvider:    true,
 			wantReportData: nonce64,
 		},
 		{
@@ -321,16 +309,29 @@ func TestTdxQuoteProvider(t *testing.T) {
 	}
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			att, err := ak.Attest(tc.opts)
-			if (err == nil && tc.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("Attest(%v) = %v, want %q", tc.opts, err, tc.wantErr)
+			opts := tc.opts
+			if tc.useProvider {
+				// The fake only returns a quote for wantReportData.
+				mockTdxQuoteProvider := tgtestclient.GetMockTdxQuoteProvider([]tgtest.TestCase{
+					{
+						Input: tc.wantReportData,
+						Quote: tgtestdata.RawQuote,
+					},
+				}, t)
+				opts.TEEDevice = &TdxQuoteProvider{mockTdxQuoteProvider}
 			}
-			// Successful attestation should include a TDX attestation.
-			if err == nil {
-				_, ok := att.GetTeeAttestation().(*pb.Attestation_TdxAttestation)
-				if !ok {
-					t.Fatalf("Attestation missing TDX attestation: %v", att.GetTeeAttestation())
+			att, err := ak.Attest(opts)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Attest(%v) = %v, want error containing %q", opts, err, tc.wantErr)
 				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Attest(%v) = %v, want nil", opts, err)
+			}
+			if _, ok := att.GetTeeAttestation().(*pb.Attestation_TdxAttestation); !ok {
+				t.Fatalf("Attestation missing TDX attestation: %v", att.GetTeeAttestation())
 			}
 		})
 	}
