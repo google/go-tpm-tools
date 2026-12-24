@@ -880,6 +880,7 @@ type fakeTask struct {
 	startFunc    func(ctx context.Context) error
 	waitFunc     func(ctx context.Context) (<-chan containerd.ExitStatus, error)
 	deleteFunc   func(ctx context.Context, opts ...containerd.ProcessDeleteOpts)
+	killFunc     func(ctx context.Context, sig syscall.Signal) error
 	ioFunc       func() cio.IO
 	startCalled  bool
 	deleteCalled bool
@@ -912,7 +913,10 @@ func (f *fakeTask) Delete(ctx context.Context, opts ...containerd.ProcessDeleteO
 	return containerd.NewExitStatus(0, time.Now(), nil), nil
 }
 
-func (f *fakeTask) Kill(_ context.Context, _ syscall.Signal, _ ...containerd.KillOpts) error {
+func (f *fakeTask) Kill(ctx context.Context, sig syscall.Signal, _ ...containerd.KillOpts) error {
+	if f.killFunc != nil {
+		return f.killFunc(ctx, sig)
+	}
 	return nil
 }
 
@@ -1223,6 +1227,69 @@ func TestNewRunner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRun_SendsSigtermOnShutdownFromConfig(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		exited := make(chan containerd.ExitStatus, 1)
+		var signals []syscall.Signal
+		task := &fakeTask{
+			waitFunc: func(context.Context) (<-chan containerd.ExitStatus, error) {
+				return exited, nil
+			},
+			killFunc: func(_ context.Context, sig syscall.Signal) error {
+				signals = append(signals, sig)
+				exited <- *containerd.NewExitStatus(143, time.Now(), nil)
+				return nil
+			},
+		}
+		imageConfig, err := json.Marshal(v1.Image{})
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		image := &fakeImage{
+			name:         "test-image",
+			digest:       "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			id:           "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+			contentStore: &fakeContentStore{blob: imageConfig},
+		}
+		shutdown := make(chan struct{})
+		runner, err := NewRunner(t.Context(), &RunnerConfig{
+			ContainerdClient: &fakeContainerdClient{
+				pullResult: image,
+				loadErr:    errors.New("container not found"),
+				newResult: &fakeContainer{
+					args: []string{"/entrypoint.sh"},
+					newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+						return task, nil
+					},
+				},
+			},
+			Image:       image,
+			AttestAgent: &fakeAttestationAgent{},
+			LaunchSpec: spec.LaunchSpec{
+				ImageRef:            "test-image",
+				FakeVerifierEnabled: true,
+				DisableGcaRefresh:   true,
+				LogRedirect:         spec.Nowhere,
+			},
+			Logger:   logging.SimpleLogger(),
+			Shutdown: shutdown,
+		})
+		if err != nil {
+			t.Fatalf("NewRunner() error = %v", err)
+		}
+		runErr := make(chan error, 1)
+		go func() { runErr <- runner.Run(t.Context()) }()
+		synctest.Wait()
+
+		close(shutdown)
+		<-runErr
+
+		if diff := cmp.Diff([]syscall.Signal{syscall.SIGTERM}, signals); diff != "" {
+			t.Errorf("signals sent to the task mismatch (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestRun_WorkloadSuccessCleansUpTask(t *testing.T) {
@@ -1659,24 +1726,7 @@ func TestRun_ExitStatusErrorDeletesTaskWithoutIOWait(t *testing.T) {
 	}
 }
 
-func TestRun_HardenedModeNilPowerButton(t *testing.T) {
-	runner := &ContainerRunner{
-		container:   &fakeContainer{},
-		attestAgent: &fakeAttestationAgent{},
-		launchSpec: spec.LaunchSpec{
-			DisableGcaRefresh: true,
-			LogRedirect:       spec.Nowhere,
-			Hardened:          true,
-		},
-		logger: logging.SimpleLogger(),
-	}
-
-	if err := runner.Run(context.Background()); err != nil {
-		t.Fatalf("runner.Run() unexpected error = %v", err)
-	}
-}
-
-func TestClose_WithoutPowerButton(t *testing.T) {
+func TestClose(t *testing.T) {
 	cont := &fakeContainer{}
 	agent := &fakeAttestationAgent{}
 	runner := &ContainerRunner{
@@ -1692,38 +1742,6 @@ func TestClose_WithoutPowerButton(t *testing.T) {
 	}
 	if !cont.deleteCalled {
 		t.Errorf("expected container.Delete() to be called")
-	}
-}
-
-func TestClose_WithPowerButton(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "pb")
-	if err != nil {
-		t.Fatalf("failed to create temp file: %v", err)
-	}
-	pb := &powerButtonListener{
-		file:   f,
-		logger: logging.SimpleLogger(),
-	}
-
-	cont := &fakeContainer{}
-	agent := &fakeAttestationAgent{}
-	runner := &ContainerRunner{
-		container:   cont,
-		attestAgent: agent,
-		powerButton: pb,
-		logger:      logging.SimpleLogger(),
-	}
-
-	runner.Close(context.Background())
-
-	if !agent.closeCalled {
-		t.Errorf("expected attestAgent.Close() to be called")
-	}
-	if !cont.deleteCalled {
-		t.Errorf("expected container.Delete() to be called")
-	}
-	if err := f.Close(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("expected powerButton file to be closed, got error: %v", err)
 	}
 }
 
@@ -1744,57 +1762,99 @@ func TestGetImageConfig_NilContentStoreReturnsError(t *testing.T) {
 	}
 }
 
+// fakeSignaler is a task that exits with code 143 when it is signaled.
 type fakeSignaler struct {
-	sig chan syscall.Signal
+	exited  chan containerd.ExitStatus
+	killErr error
+	signals []syscall.Signal
 }
 
 func (f *fakeSignaler) Kill(_ context.Context, sig syscall.Signal, _ ...containerd.KillOpts) error {
-	f.sig <- sig
-	return nil
+	f.signals = append(f.signals, sig)
+	f.exited <- *containerd.NewExitStatus(143, time.Now(), nil)
+	return f.killErr
 }
 
-func TestEnableGracefulShutdown_SendsSigtermOnShutdown(t *testing.T) {
+func TestWaitForExit_SendsSigtermOnShutdown(t *testing.T) {
+	// The synctest bubble fails the test as a deadlock if waitForExit never signals the task.
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
-		}
+		task := &fakeSignaler{exited: make(chan containerd.ExitStatus, 1)}
 		runner := &ContainerRunner{logger: logging.SimpleLogger()}
 		shutdown := make(chan struct{})
-		close(shutdown)
-
-		runner.enableGracefulShutdown(t.Context(), shutdown, signaler)
+		done := make(chan struct{})
+		go func() {
+			runner.waitForExit(t.Context(), task, task.exited, shutdown)
+			close(done)
+		}()
+		// Let waitForExit block on the task exit before the host shuts down the VM.
 		synctest.Wait()
 
-		select {
-		case sig := <-signaler.sig:
-			if sig != syscall.SIGTERM {
-				t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
-			}
-		default:
-			t.Error("signaler.Kill() was not called, want SIGTERM")
+		close(shutdown)
+		<-done
+
+		if diff := cmp.Diff([]syscall.Signal{syscall.SIGTERM}, task.signals); diff != "" {
+			t.Errorf("signals sent to the task mismatch (-want +got):\n%s", diff)
 		}
 	})
 }
 
-func TestEnableGracefulShutdown_NoSigtermAfterContextCancel(t *testing.T) {
+func TestWaitForExit_WaitsForExitAfterKillError(t *testing.T) {
+	task := &fakeSignaler{
+		exited:  make(chan containerd.ExitStatus, 1),
+		killErr: errors.New("kill failed"),
+	}
+	runner := &ContainerRunner{logger: logging.SimpleLogger()}
+	shutdown := make(chan struct{})
+	close(shutdown)
+
+	status := runner.waitForExit(t.Context(), task, task.exited, shutdown)
+
+	if got := status.ExitCode(); got != 143 {
+		t.Errorf("waitForExit() exit code = %d, want 143", got)
+	}
+}
+
+func TestWaitForExit_NoSignalOnTaskExit(t *testing.T) {
+	task := &fakeSignaler{exited: make(chan containerd.ExitStatus, 1)}
+	task.exited <- *containerd.NewExitStatus(0, time.Now(), nil)
+	runner := &ContainerRunner{logger: logging.SimpleLogger()}
+
+	runner.waitForExit(t.Context(), task, task.exited, make(chan struct{}))
+
+	if len(task.signals) != 0 {
+		t.Errorf("signals sent to the task = %v, want none", task.signals)
+	}
+}
+
+func TestRun_SignalsTaskOnlyAfterStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
+		exited := make(chan containerd.ExitStatus, 1)
+		task := &fakeTask{
+			waitFunc: func(context.Context) (<-chan containerd.ExitStatus, error) {
+				// Run waits for the task just before it starts the task.
+				// Let a goroutine that sends the signal too early run now.
+				synctest.Wait()
+				return exited, nil
+			},
 		}
-		runner := &ContainerRunner{logger: logging.SimpleLogger()}
-		ctx, cancel := context.WithCancel(t.Context())
+		var startedAtKill bool
+		task.killFunc = func(context.Context, syscall.Signal) error {
+			startedAtKill = task.startCalled
+			exited <- *containerd.NewExitStatus(0, time.Now(), nil)
+			return nil
+		}
+		runner := newTaskTestRunner(task)
+		// The host shut down the VM before Run creates the task.
 		shutdown := make(chan struct{})
-		runner.enableGracefulShutdown(ctx, shutdown, signaler)
-
-		cancel()
-		synctest.Wait()
 		close(shutdown)
-		synctest.Wait()
+		runner.shutdown = shutdown
 
-		select {
-		case sig := <-signaler.sig:
-			t.Errorf("signaler.Kill() received signal = %v, want no signal", sig)
-		default:
+		if err := runner.Run(t.Context()); err != nil {
+			t.Fatalf("runner.Run() unexpected error = %v", err)
+		}
+
+		if !startedAtKill {
+			t.Error("task.Kill() was called before task.Start()")
 		}
 	})
 }

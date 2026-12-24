@@ -12,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
@@ -177,6 +178,34 @@ func TestListenUnixSocket(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0777 {
 		t.Errorf("socket %s has permissions %04o, want 0777", sockPath, perm)
 	}
+}
+
+func TestCancelOnClose_CancelsWhenChannelCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ch := make(chan struct{})
+		ctx, cancel := cancelOnClose(t.Context(), ch)
+		defer cancel()
+
+		close(ch)
+		synctest.Wait()
+
+		if ctx.Err() == nil {
+			t.Error("ctx.Err() = nil, want context canceled")
+		}
+	})
+}
+
+func TestCancelOnClose_StaysActiveWhileChannelIsOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := cancelOnClose(t.Context(), make(chan struct{}))
+		defer cancel()
+
+		synctest.Wait()
+
+		if err := ctx.Err(); err != nil {
+			t.Errorf("ctx.Err() = %v, want nil", err)
+		}
+	})
 }
 
 func TestInitTPMSkipsTPMInBCAndGB300CCMode(t *testing.T) {
