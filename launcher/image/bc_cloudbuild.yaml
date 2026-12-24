@@ -231,10 +231,13 @@ steps:
       - 'gs://${PROJECT_ID}-rims/bc/${_OUTPUT_IMAGE_NAME}'
       - 'sha256'
       - 'sha384'
-  - name: 'alpine'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'TarOutputImage'
     waitFor: ['RenameOutputImage']
-    args: ['tar', '-zcf', './out_image.tar.gz', 'disk.raw']
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - 'set -euo pipefail; tar --format=oldgnu -cf - disk.raw | gzip -1 > ./out_image.tar.gz'
   - name: 'gcr.io/cloud-builders/gcloud'
     id: 'UploadToGCS'
     waitFor: ['TarOutputImage']
