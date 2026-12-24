@@ -634,15 +634,21 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 
 	var streamOpt cio.Opt
+	// logWriters hold any unterminated last line until they are flushed.
+	var logWriters []*logging.JSONSeverityWriter
 	switch r.launchSpec.LogRedirect {
 	case spec.Nowhere:
 		streamOpt = cio.WithStreams(nil, nil, nil)
 		r.logger.Info("Container stdout/stderr will not be redirected.")
 	case spec.Everywhere:
-		streamOpt = cio.WithStreams(nil, io.MultiWriter(logging.NewJSONInfoWriter(), r.serialConsole), io.MultiWriter(logging.NewJSONErrorWriter(), r.serialConsole))
+		stdout, stderr := logging.NewJSONInfoWriter(), logging.NewJSONErrorWriter()
+		logWriters = append(logWriters, stdout, stderr)
+		streamOpt = cio.WithStreams(nil, io.MultiWriter(stdout, r.serialConsole), io.MultiWriter(stderr, r.serialConsole))
 		r.logger.Info("Container stdout/stderr will be redirected to serial and Cloud Logging. This may result in performance issues due to slow serial console writes.")
 	case spec.CloudLogging:
-		streamOpt = cio.WithStreams(nil, logging.NewJSONInfoWriter(), logging.NewJSONErrorWriter())
+		stdout, stderr := logging.NewJSONInfoWriter(), logging.NewJSONErrorWriter()
+		logWriters = append(logWriters, stdout, stderr)
+		streamOpt = cio.WithStreams(nil, stdout, stderr)
 		r.logger.Info("Container stdout/stderr will be redirected to journald (JSON) for FluentBit scraping.")
 	case spec.Serial:
 		streamOpt = cio.WithStreams(nil, r.serialConsole, r.serialConsole)
@@ -713,6 +719,11 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	// Drain stdout/stderr pipes to EOF before deferred task.Delete cancels IO.
 	if task.IO() != nil {
 		task.IO().Wait()
+	}
+	for _, w := range logWriters {
+		if err := w.Flush(); err != nil {
+			r.logger.Error("failed to write final workload log line", "err", err.Error())
+		}
 	}
 
 	if code != 0 {

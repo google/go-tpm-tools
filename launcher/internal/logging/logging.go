@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 
 	"cloud.google.com/go/compute/metadata"
 	clogging "cloud.google.com/go/logging"
@@ -310,69 +311,155 @@ func (n *nullLogger) Warn(_ string, _ ...any)                     {}
 func (n *nullLogger) Error(_ string, _ ...any)                    {}
 func (n *nullLogger) Close()                                      {}
 
+// maxPendingLineBytes caps how much of an unterminated line JSONSeverityWriter
+// holds while it waits for the newline. A longer line is written out in pieces.
+const maxPendingLineBytes = 64 << 10
+
 // JSONSeverityWriter wraps an io.Writer (such as os.Stdout or os.Stderr) and
-// formats log lines as structured JSON.
+// formats log lines as structured JSON. It is safe for concurrent use.
 type JSONSeverityWriter struct {
 	Target   io.Writer
 	Severity string // "INFO" or "ERROR"
+
+	mu sync.Mutex
+	// pending holds the end of a line that has not seen its newline yet.
+	// containerd copies workload output in fixed-size chunks, so a line can
+	// arrive across several Write calls.
+	pending []byte
+	// record and enc build one output record at a time without allocating a
+	// new buffer per line.
+	record bytes.Buffer
+	enc    *json.Encoder
+	// severityJSON caches Severity encoded as a JSON string.
+	severityJSON    []byte
+	severityJSONFor string
 }
 
-// Write formats each line in p as JSON and writes it to the underlying Target.
+// Write formats each complete line in p as JSON and writes it to the
+// underlying Target, one Target.Write per line. A trailing line without a
+// newline is held until a later Write completes it or Flush is called.
 // Valid single-line JSON objects are passed through as structured logs (with
 // the default Severity injected if absent); all other lines are wrapped in
 // {"severity": w.Severity, "message": line}.
 func (w *JSONSeverityWriter) Write(p []byte) (int, error) {
-	text := strings.TrimRight(string(p), "\r\n")
-	if text == "" {
-		return len(p), nil
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	data := p
+	if len(w.pending) > 0 {
+		w.pending = append(w.pending, p...)
+		data = w.pending
+	}
+	end := bytes.LastIndexByte(data, '\n') + 1
+	for line := range bytes.Lines(data[:end]) {
+		if err := w.writeLine(line); err != nil {
+			w.pending = w.pending[:0]
+			return 0, err
+		}
 	}
 
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
-		record, err := w.formatLine(line)
-		if err != nil {
+	rest := data[end:]
+	if len(rest) > maxPendingLineBytes {
+		if err := w.writeLine(rest); err != nil {
+			w.pending = w.pending[:0]
 			return 0, err
 		}
-		record = append(record, '\n')
-		if _, err := w.Target.Write(record); err != nil {
-			return 0, err
-		}
+		rest = nil
 	}
+	// rest may alias w.pending; append copies with memmove semantics.
+	w.pending = append(w.pending[:0], rest...)
 	return len(p), nil
 }
 
-// NewJSONInfoWriter returns an io.Writer that formats lines as JSON with INFO
-// severity to os.Stdout.
-func NewJSONInfoWriter() io.Writer {
+// Flush writes out a final line that never got a newline. Call it once the
+// stream has been fully copied.
+func (w *JSONSeverityWriter) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if len(w.pending) == 0 {
+		return nil
+	}
+	err := w.writeLine(w.pending)
+	w.pending = w.pending[:0]
+	return err
+}
+
+// NewJSONInfoWriter returns a JSONSeverityWriter that formats lines as JSON
+// with INFO severity to os.Stdout.
+func NewJSONInfoWriter() *JSONSeverityWriter {
 	return &JSONSeverityWriter{Target: os.Stdout, Severity: "INFO"}
 }
 
-// NewJSONErrorWriter returns an io.Writer that formats lines as JSON with ERROR
-// severity to os.Stderr.
-func NewJSONErrorWriter() io.Writer {
+// NewJSONErrorWriter returns a JSONSeverityWriter that formats lines as JSON
+// with ERROR severity to os.Stderr.
+func NewJSONErrorWriter() *JSONSeverityWriter {
 	return &JSONSeverityWriter{Target: os.Stderr, Severity: "ERROR"}
 }
 
-func (w *JSONSeverityWriter) formatLine(line string) ([]byte, error) {
-	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
-			return w.formatObject(obj)
-		}
+// writeLine formats one line, with or without its line ending, and writes the
+// record to Target. Empty lines are skipped. The caller must hold w.mu.
+func (w *JSONSeverityWriter) writeLine(line []byte) error {
+	line = bytes.TrimRight(line, "\r\n")
+	if len(line) == 0 {
+		return nil
 	}
-	return json.Marshal(map[string]string{
-		"severity": w.Severity,
-		"message":  line,
-	})
+	w.record.Reset()
+	if err := w.formatLine(line); err != nil {
+		return err
+	}
+	_, err := w.Target.Write(w.record.Bytes())
+	return err
 }
 
-// formatObject passes a workload JSON object through, renaming keys that would
-// collide with journald fields and filling in severity when it is missing.
-func (w *JSONSeverityWriter) formatObject(obj map[string]json.RawMessage) ([]byte, error) {
+// formatLine appends the JSON record for line, ending in a newline, to
+// w.record. The output matches json.Marshal byte for byte.
+func (w *JSONSeverityWriter) formatLine(line []byte) error {
+	if w.enc == nil {
+		w.enc = json.NewEncoder(&w.record)
+	}
+	sev, err := w.encodedSeverity()
+	if err != nil {
+		return err
+	}
+
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err == nil && obj != nil {
+			formatObject(obj, sev)
+			return w.enc.Encode(obj)
+		}
+	}
+
+	// Same bytes as json.Marshal(map[string]string{"message": ..., "severity": ...}),
+	// whose keys are sorted.
+	w.record.WriteString(`{"message":`)
+	if err := w.enc.Encode(string(line)); err != nil {
+		return err
+	}
+	w.record.Truncate(w.record.Len() - 1) // Drop the newline Encode adds.
+	w.record.WriteString(`,"severity":`)
+	w.record.Write(sev)
+	w.record.WriteString("}\n")
+	return nil
+}
+
+// encodedSeverity returns w.Severity as a JSON string. The caller must hold w.mu.
+func (w *JSONSeverityWriter) encodedSeverity() ([]byte, error) {
+	if w.severityJSON == nil || w.severityJSONFor != w.Severity {
+		sev, err := json.Marshal(w.Severity)
+		if err != nil {
+			return nil, err
+		}
+		w.severityJSON, w.severityJSONFor = sev, w.Severity
+	}
+	return w.severityJSON, nil
+}
+
+// formatObject updates a workload JSON object in place, renaming keys that
+// would collide with journald fields and filling in severity when it is missing.
+func formatObject(obj map[string]json.RawMessage, defaultSeverity json.RawMessage) {
 	for key, val := range obj {
 		if isJournaldField(key) {
 			delete(obj, key)
@@ -384,14 +471,9 @@ func (w *JSONSeverityWriter) formatObject(obj map[string]json.RawMessage) ([]byt
 			obj["severity"] = gcpSev
 			delete(obj, gcpSeverityKey)
 		} else {
-			sev, err := json.Marshal(w.Severity)
-			if err != nil {
-				return nil, err
-			}
-			obj["severity"] = sev
+			obj["severity"] = defaultSeverity
 		}
 	}
-	return json.Marshal(obj)
 }
 
 // isJournaldField reports whether key would collide with a field that journald
