@@ -11,13 +11,41 @@ substitutions:
 
 steps:
   - name: 'gcr.io/cloud-builders/gcloud'
-    id: 'DownloadImageFromGCS'
+    id: 'DownloadAndExtractRawImage'
     waitFor: ['-']
-    entrypoint: 'gcloud'
-    args: ['storage',
-           'cp',
-           'gs://${_BASE_IMAGE_PROJECT}_raw-images/${_BASE_IMAGE}.tar.gz',
-           './src_image.tar.gz']
+    automapSubstitutions: true
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      tmp_dir=$(mktemp -d)
+      verified=0
+      sha_pid=""
+      cleanup() {
+        if [[ -n "${sha_pid}" ]]; then
+          kill "${sha_pid}" 2>/dev/null || true
+          wait "${sha_pid}" 2>/dev/null || true
+        fi
+        rm -rf "${tmp_dir}"
+        if [[ "${verified}" -ne 1 ]]; then
+          rm -f ./disk.raw
+        fi
+      }
+      trap cleanup EXIT
+      mkfifo "${tmp_dir}/sha.fifo"
+      sha256sum < "${tmp_dir}/sha.fifo" > "${tmp_dir}/got.sha" &
+      sha_pid=$!
+      gcloud storage cat "gs://${_BASE_IMAGE_PROJECT}_raw-images/${_BASE_IMAGE}.tar.gz" \
+        | tee "${tmp_dir}/sha.fifo" \
+        | gzip -dc \
+        | { tar -xO disk.raw | dd of=./disk.raw bs=4M conv=sparse status=none; cat >/dev/null; }
+      wait "${sha_pid}"
+      sha_pid=""
+      read -r got _ < "${tmp_dir}/got.sha"
+      if [[ -z "${_BASE_IMAGE_SHA256}" || "${got}" != "${_BASE_IMAGE_SHA256}" ]]; then
+        echo "Base image SHA-256 mismatch: got '${got}', want '${_BASE_IMAGE_SHA256}'" >&2
+        exit 1
+      fi
+      verified=1
   - name: 'gcr.io/cloud-builders/docker'
     id: 'SaveWSDContainerImage'
     waitFor: ['-']
@@ -30,15 +58,6 @@ steps:
         container_id=$$(docker create ${_WSD_CONTAINER_IMAGE_REF})
         docker export "$${container_id}" -o /workspace/wsd_rootfs.tar
         docker rm "$${container_id}"
-  - name: 'alpine'
-    id: 'ExtractRawImage'
-    waitFor: ['DownloadImageFromGCS']
-    automapSubstitutions: true
-    script: |
-      #!/bin/sh
-      set -eu
-      echo "$_BASE_IMAGE_SHA256  ./src_image.tar.gz" | sha256sum -c
-      tar -xf ./src_image.tar.gz
   - name: 'alpine'
     id: 'PrepareOEMInstallDir'
     waitFor: ['SaveWSDContainerImage']
@@ -141,7 +160,7 @@ steps:
         fi
   - name: 'gcr.io/cos-cloud/oem-preloader:v20260529'
     id: 'RunOEMPreloader'
-    waitFor: ['ExtractRawImage', 'PrepareOEMInstallDir', 'DownloadVmlinux']
+    waitFor: ['DownloadAndExtractRawImage', 'PrepareOEMInstallDir', 'DownloadVmlinux']
     env:
       - 'IMAGE_ENV=${_IMAGE_ENV}'
     entrypoint: 'bash'
