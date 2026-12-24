@@ -87,6 +87,15 @@ const (
 	teeTechTDX    teeTech = tdx
 )
 
+func parseTEETech(s string) (teeTech, error) {
+	switch teeTech(s) {
+	case "", teeTechSEVSNP, teeTechTDX:
+		return teeTech(s), nil
+	default:
+		return "", fmt.Errorf("%w: %q", errUnknownTEETechnology, s)
+	}
+}
+
 func (t teeTech) createDevice() (client.TEEDevice, error) {
 	switch t {
 	case teeTechSEVSNP:
@@ -175,12 +184,12 @@ func (f attestFlags) parse() (attestOptions, error) {
 	if f.teeTechnology == "" && len(f.teeNonce) != 0 {
 		return attestOptions{}, errTEENonceWithoutTech
 	}
+	tech, err := parseTEETech(f.teeTechnology)
+	if err != nil {
+		return attestOptions{}, err
+	}
 	var tee *teeOptions
-	if f.teeTechnology != "" {
-		tech := teeTech(f.teeTechnology)
-		if tech != teeTechSEVSNP && tech != teeTechTDX {
-			return attestOptions{}, fmt.Errorf("%w: %q", errUnknownTEETechnology, f.teeTechnology)
-		}
+	if tech != "" {
 		tee = &teeOptions{
 			technology: tech,
 			nonce:      f.teeNonce,
