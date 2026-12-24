@@ -137,7 +137,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		// HEALTH_STATE_READY. Fail closed on HEALTH_STATE_BMSAI_FAILED or a
 		// timeout.
 		logger.Info("GB300 CC mode: waiting for gpu-manager to prepare the GPUs")
-		if err := gpumanager.WaitForReady(ctx, gpumanager.DefaultSocketPath, gpumanager.DefaultTimeout, gpumanager.DefaultPollInterval, logger); err != nil {
+		if err := gpumanager.WaitForReady(ctx, gpumanager.DefaultSocketPath, gpumanager.DefaultTimeout, gpumanager.DefaultPollInterval, logger, (&net.Dialer{}).DialContext); err != nil {
 			return fmt.Errorf("GB300 CC mode: GPUs are not ready: %w", err)
 		}
 	}
