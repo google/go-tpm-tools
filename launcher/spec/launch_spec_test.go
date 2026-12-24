@@ -479,7 +479,7 @@ func TestFetchExperiments(t *testing.T) {
 			t.Fatalf("failed to write mock experiments: %v", err)
 		}
 
-		got := fetchExperiments(logging.SimpleLogger())
+		got := fetchExperiments(logging.SimpleLogger(), experimentsFile)
 		want := experiments.Experiments{
 			EnableTestFeatureForImage: true,
 			EnableHealthMonitoring:    true,
@@ -496,7 +496,7 @@ func TestFetchExperiments(t *testing.T) {
 			_ = os.Remove(experimentsFile)
 
 			start := time.Now()
-			got := fetchExperiments(logging.SimpleLogger())
+			got := fetchExperiments(logging.SimpleLogger(), experimentsFile)
 			elapsed := time.Since(start)
 
 			// Verify that the function actually retried.
@@ -635,6 +635,8 @@ func TestIsDebugCmdline(t *testing.T) {
 		{"conflicting_false_then_true", "confidential-space.hardened=false confidential-space.hardened=true", false},
 		{"conflicting_true_then_false", "confidential-space.hardened=true confidential-space.hardened=false", false},
 		{"unknown_value_with_false", "confidential-space.hardened=false confidential-space.hardened=maybe", false},
+		{"bare_token_with_false", "confidential-space.hardened=false confidential-space.hardened", false},
+		{"bare_token_only", "confidential-space.hardened", false},
 		{"prefix_non_match", "xconfidential-space.hardened=false", false},
 	}
 	for _, tc := range tests {
@@ -646,19 +648,13 @@ func TestIsDebugCmdline(t *testing.T) {
 	}
 }
 
-func stubLaunchSpecInputs(t *testing.T, experimentJSON string, cmdlineFn func() (string, error)) {
+func writeExperimentFile(t *testing.T, experimentJSON string) string {
 	t.Helper()
-	origExpPath, origReadCmdline := experimentsFilePath, readCmdline
-	t.Cleanup(func() {
-		experimentsFilePath = origExpPath
-		readCmdline = origReadCmdline
-	})
 	expFile := filepath.Join(t.TempDir(), launcherfile.ExperimentDataFilename)
 	if err := os.WriteFile(expFile, []byte(experimentJSON), 0644); err != nil {
 		t.Fatalf("write preloaded experiments: %v", err)
 	}
-	experimentsFilePath = expFile
-	readCmdline = cmdlineFn
+	return expFile
 }
 
 func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
@@ -678,6 +674,7 @@ func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
 		{"hardened_serial_rejected", gb300Exp, "cros_efi confidential-space.hardened=true", "serial", true, false},
 		{"missing_token_serial_rejected", gb300Exp, "cros_efi console=ttyAMA0,115200", "serial", true, false},
 		{"conflicting_tokens_serial_rejected", gb300Exp, "cros_efi confidential-space.hardened=false confidential-space.hardened=true", "serial", true, false},
+		{"bare_token_with_false_serial_rejected", gb300Exp, "cros_efi confidential-space.hardened=false confidential-space.hardened", "serial", true, false},
 		{"missing_token_cloud_logging_hardened", gb300Exp, "cros_efi console=ttyAMA0,115200", "cloud_logging", false, true},
 		{"hardened_cloud_logging_allowed", gb300Exp, "cros_efi confidential-space.hardened=true", "cloud_logging", false, true},
 		{"hardened_false_allowed", gb300Exp, "cros_efi confidential-space.hardened=true", "false", false, true},
@@ -690,28 +687,30 @@ func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			stubLaunchSpecInputs(t, tc.experimentJSON, func() (string, error) { return tc.cmdline, nil })
+			expFile := writeExperimentFile(t, tc.experimentJSON)
 			attrs := `{"tee-image-reference":"gcr.io/test/img:latest"}`
 			if tc.redirect != "" {
 				attrs = fmt.Sprintf(`{"tee-image-reference":"gcr.io/test/img:latest","tee-container-log-redirect":%q}`, tc.redirect)
 			}
 			srv := newMockMDSServer(t, attrs)
 			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
-			got, err := GetLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()))
+			got, err := getLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()), expFile, func() (string, error) {
+				return tc.cmdline, nil
+			})
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q) = (%+v, %v), wantErr = %v",
+				t.Fatalf("getLaunchSpec(exp=%s, cmdline=%q, redirect=%q) = (%+v, %v), wantErr = %v",
 					tc.experimentJSON, tc.cmdline, tc.redirect, got, err, tc.wantErr)
 			}
 			if !tc.wantErr {
 				if got.Hardened != tc.wantHardened {
-					t.Errorf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q).Hardened = %v, want %v",
+					t.Errorf("getLaunchSpec(exp=%s, cmdline=%q, redirect=%q).Hardened = %v, want %v",
 						tc.experimentJSON, tc.cmdline, tc.redirect, got.Hardened, tc.wantHardened)
 				}
 				return
 			}
 			for _, substr := range []string{"not allowed on hardened GB300 CC images", logRedirectKey, string(CloudLogging), string(Nowhere)} {
 				if !strings.Contains(err.Error(), substr) {
-					t.Errorf("GetLaunchSpec(exp=%s, cmdline=%q, redirect=%q) error = %q, want substring %q",
+					t.Errorf("getLaunchSpec(exp=%s, cmdline=%q, redirect=%q) error = %q, want substring %q",
 						tc.experimentJSON, tc.cmdline, tc.redirect, err.Error(), substr)
 				}
 			}
@@ -721,11 +720,13 @@ func TestGetLaunchSpecGB300HardenedRejectsSerialRedirect(t *testing.T) {
 
 func TestGetLaunchSpecReadCmdlineError(t *testing.T) {
 	wantErr := errors.New("cmdline unreadable")
-	stubLaunchSpecInputs(t, `{"GB300CCMode": true}`, func() (string, error) { return "", wantErr })
+	expFile := writeExperimentFile(t, `{"GB300CCMode": true}`)
 	srv := newMockMDSServer(t, `{"tee-image-reference":"gcr.io/test/img:latest"}`)
 	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
-	got, err := GetLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()))
+	got, err := getLaunchSpec(t.Context(), logging.NullLogger(), metadata.NewClient(srv.Client()), expFile, func() (string, error) {
+		return "", wantErr
+	})
 	if !errors.Is(err, wantErr) {
-		t.Errorf("GetLaunchSpec(readCmdlineErr=%v) = (%+v, %v), want error wrapping %v", wantErr, got, err, wantErr)
+		t.Errorf("getLaunchSpec(readCmdlineErr=%v) = (%+v, %v), want error wrapping %v", wantErr, got, err, wantErr)
 	}
 }

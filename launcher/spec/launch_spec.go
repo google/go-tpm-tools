@@ -378,13 +378,24 @@ func (s *LaunchSpec) LogFriendly() LaunchSpec {
 // ImageRef (tee-image-reference) is required, will return an error if
 // ImageRef is not presented in the metadata.
 func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.Client) (LaunchSpec, error) {
+	expPath := path.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+	return getLaunchSpec(ctx, logger, client, expPath, readCmdline)
+}
+
+func getLaunchSpec(
+	ctx context.Context,
+	logger logging.Logger,
+	client *metadata.Client,
+	expPath string,
+	getCmdline func() (string, error),
+) (LaunchSpec, error) {
 	data, err := client.GetWithContext(ctx, instanceAttributesQuery)
 	if err != nil {
 		return LaunchSpec{}, err
 	}
 
 	spec := &LaunchSpec{}
-	spec.Experiments = fetchExperiments(logger)
+	spec.Experiments = fetchExperiments(logger, expPath)
 	if err := spec.UnmarshalJSON([]byte(data)); err != nil {
 		return LaunchSpec{}, err
 	}
@@ -421,13 +432,16 @@ func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.
 		return LaunchSpec{}, err
 	}
 
-	kernelCmd, err := readCmdline()
+	kernelCmd, err := getCmdline()
 	if err != nil {
 		return LaunchSpec{}, err
 	}
-	spec.Hardened = isHardened(kernelCmd)
+	// On GB300 CC mode, fail closed (hardened) if the cmdline token is missing
+	// or ambiguous; other platforms default to debug unless explicitly hardened.
 	if spec.Experiments.GB300CCMode {
 		spec.Hardened = !IsDebugCmdline(kernelCmd)
+	} else {
+		spec.Hardened = isHardened(kernelCmd)
 	}
 
 	if err := validateGB300LogRedirect(spec); err != nil {
@@ -447,13 +461,13 @@ func validateGB300LogRedirect(s *LaunchSpec) error {
 
 // IsDebugCmdline reports whether kernelCmd unambiguously selects a debug image
 // (confidential-space.hardened=false with no conflicting
-// confidential-space.hardened= tokens).
+// confidential-space.hardened tokens).
 func IsDebugCmdline(kernelCmd string) bool {
 	foundFalse := false
 	for _, arg := range strings.Fields(kernelCmd) {
 		if arg == "confidential-space.hardened=false" {
 			foundFalse = true
-		} else if strings.HasPrefix(arg, "confidential-space.hardened=") {
+		} else if arg == "confidential-space.hardened" || strings.HasPrefix(arg, "confidential-space.hardened=") {
 			return false
 		}
 	}
@@ -469,10 +483,7 @@ func isHardened(kernelCmd string) bool {
 	return false
 }
 
-var experimentsFilePath = path.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
-
-func fetchExperiments(logger logging.Logger) experiments.Experiments {
-	experimentsFile := experimentsFilePath
+func fetchExperiments(logger logging.Logger, experimentsFile string) experiments.Experiments {
 
 	var e experiments.Experiments
 	// If a pre-loaded experiments file already exists (e.g. for BC mode),
@@ -596,7 +607,7 @@ func getLinuxFreeMem() (uint64, error) {
 	return 0, fmt.Errorf("failed to find MemFree in /proc/meminfo: %v", string(meminfo))
 }
 
-var readCmdline = func() (string, error) {
+func readCmdline() (string, error) {
 	kernelCmd, err := os.ReadFile("/proc/cmdline")
 	if err != nil {
 		return "", err

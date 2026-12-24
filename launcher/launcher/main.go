@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,12 +70,8 @@ func main() {
 		os.Exit(exitCode)
 	}()
 
-	serialConsole, bootstrapLogger, disableSerial, err := setupLoggers(
-		cmdlineFile,
-		filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename),
-		serialConsoleFile,
-		os.Stderr,
-	)
+	expPath := filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+	serialConsole, bootstrapLogger, err := initBootstrapLogger(cmdlineFile, expPath, serialConsoleFile, os.Stderr)
 	if err != nil {
 		log.Default().Printf("Failed to open serial console: %v", err)
 		exitCode = failRC
@@ -106,7 +101,10 @@ func main() {
 	}
 	defer cloudLogger.Close()
 
-	logger := buildLauncherLogger(disableSerial, cloudLogger, bootstrapLogger)
+	logger := cloudLogger
+	if serialConsole != nil {
+		logger = logging.DualLogger(cloudLogger, bootstrapLogger)
+	}
 
 	pinnedTransport, err := launcher.PinnedHTTPTransport(pool)
 	if err != nil {
@@ -139,7 +137,7 @@ func main() {
 	mdsClient := metadata.NewClient(nil)
 	launchSpec, logger, serialConsole, err := loadLaunchSpec(
 		func() (spec.LaunchSpec, error) { return spec.GetLaunchSpec(ctx, logger, mdsClient) },
-		cloudLogger, logger, serialConsole, os.Stderr,
+		cmdlineFile, expPath, cloudLogger, logger, serialConsole, os.Stderr,
 	)
 	if err != nil {
 		logger.Error(fmt.Sprintf("failed to get launchspec, make sure you're running inside a GCE VM: %v", err))
@@ -201,23 +199,52 @@ func main() {
 	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
 }
 
-func setupLoggers(cmdlinePath, expPath, consolePath string, fallback io.Writer) (*os.File, logging.Logger, bool, error) {
-	disableSerial := shouldDisableSerial(cmdlinePath, expPath)
-	console, boot, err := initSerialConsole(disableSerial, consolePath, fallback)
-	return console, boot, disableSerial, err
+// initBootstrapLogger opens consolePath and returns a serial bootstrap logger
+// unless hardened GB300 CC mode requires disabling serial output. When
+// disabled, it never opens consolePath and routes bootstrap logs and
+// slog.Default() to fallback (os.Stderr, captured in journald).
+func initBootstrapLogger(cmdlinePath, expPath, consolePath string, fallback io.Writer) (*os.File, logging.Logger, error) {
+	if shouldDisableSerial(cmdlinePath, expPath) {
+		return nil, logging.NewFallbackLogger(fallback), nil
+	}
+	serialConsole, err := os.OpenFile(consolePath, os.O_WRONLY, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	return serialConsole, logging.NewSerialLogger(serialConsole), nil
 }
 
+// disableSerial redirects slog.Default() to fallback, closes serialConsole if
+// open, and returns cloudLogger so no further launcher output reaches serial.
+func disableSerial(cloudLogger logging.Logger, serialConsole *os.File, fallback io.Writer) (logging.Logger, *os.File) {
+	logging.NewFallbackLogger(fallback)
+	if serialConsole != nil {
+		serialConsole.Close()
+	}
+	return cloudLogger, nil
+}
+
+// loadLaunchSpec fetches the LaunchSpec and ensures hardened GB300 CC mode
+// never retains a serial console logger or handle, even if experiments were
+// loaded dynamically during GetLaunchSpec (including when GetLaunchSpec fails
+// after writing experiment_data).
 func loadLaunchSpec(
 	getSpec func() (spec.LaunchSpec, error),
+	cmdlinePath, expPath string,
 	cloudLogger, logger logging.Logger,
 	serialConsole *os.File,
 	fallback io.Writer,
 ) (spec.LaunchSpec, logging.Logger, *os.File, error) {
 	launchSpec, err := getSpec()
 	if err != nil {
+		if shouldDisableSerial(cmdlinePath, expPath) {
+			logger, serialConsole = disableSerial(cloudLogger, serialConsole, fallback)
+		}
 		return spec.LaunchSpec{}, logger, serialConsole, err
 	}
-	logger, serialConsole = disableSerialForSpec(launchSpec, cloudLogger, logger, serialConsole, fallback)
+	if launchSpec.Hardened && launchSpec.Experiments.GB300CCMode {
+		logger, serialConsole = disableSerial(cloudLogger, serialConsole, fallback)
+	}
 	return launchSpec, logger, serialConsole, nil
 }
 
@@ -242,58 +269,6 @@ func shouldDisableSerial(cmdlinePath, experimentDataPath string) bool {
 		return true
 	}
 	return !spec.IsDebugCmdline(string(cmdline))
-}
-
-func setFallbackDefaultLogger(fallback io.Writer) {
-	h := slog.NewJSONHandler(fallback, &slog.HandlerOptions{
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if len(groups) == 0 && a.Key == slog.LevelKey {
-				a.Key = "severity"
-				if lvl, ok := a.Value.Any().(slog.Level); ok && lvl == slog.LevelWarn {
-					a.Value = slog.StringValue("WARNING")
-				}
-			}
-			return a
-		},
-	})
-	slog.SetDefault(slog.New(h))
-}
-
-// initSerialConsole sets up the bootstrap logger and optional serial console
-// handle. When disableSerial is true (hardened GB300 CC mode), it never opens
-// /dev/console and routes early bootstrap logs and slog.Default() to fallback
-// (os.Stderr, which container-runner.service captures in journald).
-func initSerialConsole(disableSerial bool, consolePath string, fallback io.Writer) (*os.File, logging.Logger, error) {
-	if disableSerial {
-		setFallbackDefaultLogger(fallback)
-		return nil, logging.SimpleLogger(), nil
-	}
-	serialConsole, err := os.OpenFile(consolePath, os.O_WRONLY, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	return serialConsole, logging.NewSerialLogger(serialConsole), nil
-}
-
-func buildLauncherLogger(disableSerial bool, cloudLogger, bootstrapLogger logging.Logger) logging.Logger {
-	if disableSerial {
-		return cloudLogger
-	}
-	return logging.DualLogger(cloudLogger, bootstrapLogger)
-}
-
-// disableSerialForSpec ensures hardened GB300 CC mode never retains a serial
-// console logger or handle even if experiments were loaded dynamically during
-// GetLaunchSpec instead of from the pre-loaded file.
-func disableSerialForSpec(launchSpec spec.LaunchSpec, cloudLogger, logger logging.Logger, serialConsole *os.File, fallback io.Writer) (logging.Logger, *os.File) {
-	if launchSpec.Hardened && launchSpec.Experiments.GB300CCMode {
-		setFallbackDefaultLogger(fallback)
-		if serialConsole != nil {
-			serialConsole.Close()
-		}
-		return cloudLogger, nil
-	}
-	return logger, serialConsole
 }
 
 func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) int {

@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -515,4 +516,66 @@ func TestJSONSeverityWriter_JSONPassThrough(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewFallbackLogger(t *testing.T) {
+	t.Run("formats_severity_and_message_and_sets_default", func(t *testing.T) {
+		orig := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(orig) })
+
+		var buf bytes.Buffer
+		logger := NewFallbackLogger(&buf)
+		logger.Info("boot info")
+		logger.Warn("boot warn")
+		logger.Error("boot error")
+		slog.Error("default slog error")
+
+		want := []struct{ sev, msg string }{
+			{"INFO", "boot info"},
+			{"WARNING", "boot warn"},
+			{"ERROR", "boot error"},
+			{"ERROR", "default slog error"},
+		}
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		if len(lines) != len(want) {
+			t.Fatalf("NewFallbackLogger() wrote %d lines (%q), want %d", len(lines), buf.String(), len(want))
+		}
+		for i, line := range lines {
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Errorf("json.Unmarshal(%q) = %v, want valid JSON", line, err)
+				continue
+			}
+			for _, forbidden := range []string{"level", "msg"} {
+				if _, ok := rec[forbidden]; ok {
+					t.Errorf("NewFallbackLogger() line[%d] = %q has unexpected key %q", i, line, forbidden)
+				}
+			}
+			if rec["severity"] != want[i].sev || rec["message"] != want[i].msg {
+				t.Errorf("NewFallbackLogger() line[%d] = (severity=%v, message=%v), want (%q, %q)",
+					i, rec["severity"], rec["message"], want[i].sev, want[i].msg)
+			}
+		}
+	})
+
+	t.Run("preserves_nested_group_keys", func(t *testing.T) {
+		orig := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(orig) })
+
+		var buf bytes.Buffer
+		NewFallbackLogger(&buf)
+		slog.Default().WithGroup("g").Info("nested", "level", "keep", "msg", "keep2")
+
+		var rec map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); err != nil {
+			t.Fatalf("json.Unmarshal(%q) = %v, want valid JSON", buf.String(), err)
+		}
+		if rec["severity"] != "INFO" || rec["message"] != "nested" {
+			t.Errorf("top-level fields = (severity=%v, message=%v), want (INFO, nested)", rec["severity"], rec["message"])
+		}
+		g, ok := rec["g"].(map[string]any)
+		if !ok || g["level"] != "keep" || g["msg"] != "keep2" {
+			t.Errorf("nested group g = %v, want map[level:keep msg:keep2]", rec["g"])
+		}
+	})
 }
