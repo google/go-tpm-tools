@@ -306,8 +306,18 @@ steps:
           echo "ACOS bucket is not specified. Skipping copy."
           exit 0
         fi
+        ACOS_BUCKET="${_ACOS_BUCKET_NAME}"
+        ACOS_BUCKET="$${ACOS_BUCKET%/}"
+        if [ -z "$${ACOS_BUCKET}" ] || [ -z "${_OUTPUT_IMAGE_NAME}" ]; then
+          echo "Invalid ACOS destination: bucket='${_ACOS_BUCKET_NAME}', image='${_OUTPUT_IMAGE_NAME}'." >&2
+          exit 1
+        fi
 
-        ACOS_TARGET_URL="gs://${_ACOS_BUCKET_NAME}/${_OUTPUT_IMAGE_NAME}.tar.gz"
+        # Store each build's image tarball and companion license archive in an
+        # image-named directory so downstream temporary holds on the tarball's
+        # parent directory stay scoped to one build instead of the whole bucket.
+        ACOS_DIR="gs://$${ACOS_BUCKET}/${_OUTPUT_IMAGE_NAME}"
+        ACOS_TARGET_URL="$${ACOS_DIR}/${_OUTPUT_IMAGE_NAME}.tar.gz"
         if gcloud storage ls "$${ACOS_TARGET_URL}" > /dev/null 2>&1; then
           echo "Result image ${_OUTPUT_IMAGE_NAME}.tar.gz already exists in the ACOS bucket. Overwriting."
         fi
@@ -318,7 +328,7 @@ steps:
         # The BC host image build resolves the companion license archive as
         # <image>_licenses.tar.gz next to the image it was given, so keep the
         # two together in the ACOS bucket as well.
-        ACOS_LICENSES_URL="gs://${_ACOS_BUCKET_NAME}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz"
+        ACOS_LICENSES_URL="$${ACOS_DIR}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz"
         echo "Copying workload license archive to ACOS bucket $${ACOS_LICENSES_URL}"
         gcloud storage cp /workspace/workload-licenses.tar.gz "$${ACOS_LICENSES_URL}"
 timeout: '3000s'
