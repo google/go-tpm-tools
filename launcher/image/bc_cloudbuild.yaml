@@ -298,6 +298,11 @@ steps:
     id: 'CopyImageToACOSBucket'
     waitFor: ['TarOutputImage', 'ExtractWorkloadLicenses']
     entrypoint: 'sh'
+    env:
+      # Disable parallel composite uploads so --if-generation-match=0 applies
+      # directly to the upload instead of stranding temporary chunk objects on
+      # a precondition failure during compose.
+      - 'CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED=False'
     args:
       - '-c'
       - |
@@ -307,20 +312,16 @@ steps:
           exit 0
         fi
 
-        ACOS_TARGET_URL="gs://${_ACOS_BUCKET_NAME}/${_OUTPUT_IMAGE_NAME}.tar.gz"
-        if gcloud storage ls "$${ACOS_TARGET_URL}" > /dev/null 2>&1; then
-          echo "Result image ${_OUTPUT_IMAGE_NAME}.tar.gz already exists in the ACOS bucket. Overwriting."
-        fi
-
-        echo "Copying local archive directly to ACOS bucket $${ACOS_TARGET_URL}"
-        gcloud storage cp ./out_image.tar.gz "$${ACOS_TARGET_URL}"
-
         # The BC host image build resolves the companion license archive as
-        # <image>_licenses.tar.gz next to the image it was given, so keep the
-        # two together in the ACOS bucket as well.
+        # <image>_licenses.tar.gz next to the image it was given. Upload it
+        # first so the image URL appears only once both artifacts exist.
         ACOS_LICENSES_URL="gs://${_ACOS_BUCKET_NAME}/${_OUTPUT_IMAGE_NAME}_licenses.tar.gz"
         echo "Copying workload license archive to ACOS bucket $${ACOS_LICENSES_URL}"
-        gcloud storage cp /workspace/workload-licenses.tar.gz "$${ACOS_LICENSES_URL}"
+        gcloud storage cp --if-generation-match=0 /workspace/workload-licenses.tar.gz "$${ACOS_LICENSES_URL}"
+
+        ACOS_TARGET_URL="gs://${_ACOS_BUCKET_NAME}/${_OUTPUT_IMAGE_NAME}.tar.gz"
+        echo "Copying local archive directly to ACOS bucket $${ACOS_TARGET_URL}"
+        gcloud storage cp --if-generation-match=0 ./out_image.tar.gz "$${ACOS_TARGET_URL}"
 timeout: '3000s'
 
 options:
