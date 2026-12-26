@@ -244,6 +244,12 @@ steps:
       exit 0
     fi
 
+    BC_ACOS_BUCKET="${BC_ACOS_BUCKET%/}"
+    if [ -z "${BC_ACOS_BUCKET}" ]; then
+      echo "BC_ACOS_BUCKET must be specified when triggering Louhi." >&2
+      exit 1
+    fi
+
     PR_EMAIL=$(git log -1 --format='%ae' 2>/dev/null || true)
     if [[ "${PR_EMAIL}" != *@google.com ]]; then
       PR_EMAIL="noreply@google.com"
@@ -257,8 +263,10 @@ steps:
       PR_NUMBER=$(python3 launcher/fetch_pr_number.py "${COMMIT_SHA}" 2>/dev/null || true)
     fi
 
-    DEBUG_URL="gs://${BC_ACOS_BUCKET}/${OUTPUT_IMAGE_PREFIX}-bc-debug-${OUTPUT_IMAGE_SUFFIX}.tar.gz"
-    HARDENED_URL="gs://${BC_ACOS_BUCKET}/${OUTPUT_IMAGE_PREFIX}-bc-hardened-${OUTPUT_IMAGE_SUFFIX}.tar.gz"
+    DEBUG_IMAGE="${OUTPUT_IMAGE_PREFIX}-bc-debug-${OUTPUT_IMAGE_SUFFIX}"
+    HARDENED_IMAGE="${OUTPUT_IMAGE_PREFIX}-bc-hardened-${OUTPUT_IMAGE_SUFFIX}"
+    DEBUG_URL="gs://${BC_ACOS_BUCKET}/${DEBUG_IMAGE}/${DEBUG_IMAGE}.tar.gz"
+    HARDENED_URL="gs://${BC_ACOS_BUCKET}/${HARDENED_IMAGE}/${HARDENED_IMAGE}.tar.gz"
 
     echo "Triggering Louhi flow ${LOUHI_FLOW_ID}"
     gcloud pubsub topics publish "${LOUHI_TRIGGER_TOPIC}" \
