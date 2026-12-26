@@ -335,3 +335,91 @@ func TestTdxQuoteProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestTEEDeviceRejectsInvalidTEENonceSize(t *testing.T) {
+	shortNonce := []byte{1, 2, 3, 4}
+	longNonce := make([]byte, 65)
+	longNonce[0] = 1
+
+	var short64, long64 [64]byte
+	copy(short64[:], shortNonce)
+	copy(long64[:], longNonce)
+
+	// Each fake serves valid output for the zero-padded or truncated nonce so
+	// only the 64-byte length check can reject the call.
+	sevQp, err := sgtest.TcQuoteProvider([]sgtest.TestCase{
+		{Input: short64, Output: sgtest.TestRawReport(short64)},
+		{Input: long64, Output: sgtest.TestRawReport(long64)},
+	}, &sgtest.DeviceOptions{Now: time.Now()})
+	if err != nil {
+		t.Fatalf("sgtest.TcQuoteProvider() = %v, want nil", err)
+	}
+	tdxCases := []tgtest.TestCase{
+		{Input: short64, Quote: tgtestdata.RawQuote},
+		{Input: long64, Quote: tgtestdata.RawQuote},
+	}
+	tdxDev, err := tgtest.TcDevice(tdxCases)
+	if err != nil {
+		t.Fatalf("tgtest.TcDevice() = %v, want nil", err)
+	}
+	tdxQp, err := tgtest.TcQuoteProvider(tdxCases)
+	if err != nil {
+		t.Fatalf("tgtest.TcQuoteProvider() = %v, want nil", err)
+	}
+
+	tests := []struct {
+		name    string
+		device  TEEDevice
+		nonce   []byte
+		wantErr string
+	}{
+		{
+			name:    "sev_snp_quote_provider/short",
+			device:  &SevSnpQuoteProvider{sevQp},
+			nonce:   shortNonce,
+			wantErr: "the TEENonce size is 4. SEV-SNP device requires 64",
+		},
+		{
+			name:    "sev_snp_quote_provider/long",
+			device:  &SevSnpQuoteProvider{sevQp},
+			nonce:   longNonce,
+			wantErr: "the TEENonce size is 65. SEV-SNP device requires 64",
+		},
+		{
+			name:    "tdx_device/short",
+			device:  &TdxDevice{tdxDev},
+			nonce:   shortNonce,
+			wantErr: "the TEENonce size is 4. Intel TDX device requires 64",
+		},
+		{
+			name:    "tdx_device/long",
+			device:  &TdxDevice{tdxDev},
+			nonce:   longNonce,
+			wantErr: "the TEENonce size is 65. Intel TDX device requires 64",
+		},
+		{
+			name:    "tdx_quote_provider/short",
+			device:  &TdxQuoteProvider{tdxQp},
+			nonce:   shortNonce,
+			wantErr: "the TEENonce size is 4. Intel TDX device requires 64",
+		},
+		{
+			name:    "tdx_quote_provider/long",
+			device:  &TdxQuoteProvider{tdxQp},
+			nonce:   longNonce,
+			wantErr: "the TEENonce size is 65. Intel TDX device requires 64",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			att := &pb.Attestation{}
+			opts := AttestOpts{Nonce: []byte("some nonce"), TEENonce: tc.nonce}
+			if err := tc.device.AddAttestation(att, opts); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("AddAttestation() = %v, want error containing %q", err, tc.wantErr)
+			}
+			if att.GetTeeAttestation() != nil {
+				t.Errorf("AddAttestation() set TEE attestation on error: %v", att.GetTeeAttestation())
+			}
+		})
+	}
+}
