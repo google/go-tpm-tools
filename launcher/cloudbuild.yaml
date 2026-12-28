@@ -28,7 +28,7 @@ steps:
   id: DownloadGoogleRoots
   waitFor: ['-']
   entrypoint: 'curl'
-  args: ['-sSL', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
+  args: ['-fsSL', '--proto', '=https', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
 
 # determine the base image
 - name: 'gcr.io/cloud-builders/gcloud'
