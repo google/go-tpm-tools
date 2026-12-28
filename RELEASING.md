@@ -30,8 +30,8 @@ are a good example. We don't need to specifically mention who wrote what PR or
 link to the "Full Changelog". Users can just look this stuff up on GitHub on
 their own.
 
-This commit _should not_ change the version numbers in [`go.work`](go.work),
-[`cmd/go.mod`](cmd/go.mod), or [`launcher/go.mod`](launcher/go.mod). When
+This commit _should not_ change the version numbers in
+[`cmd/go.mod`](cmd/go.mod) or [`launcher/go.mod`](launcher/go.mod). When
 reviewing the PR, the reviewers and author should decide if the release
 will be a major, minor, or patch release. Note that the PR should only consist
 of a single commit and be "squashed" instead of "merged".
@@ -55,7 +55,6 @@ Check that the preview of the release notes looks good, and click
 
 After the main release has been merged and tagged, we need to update the go.mod
 files in the various submodules. First, you should update the version number in:
-  - [`go.work`](go.work)
   - [`cmd/go.mod`](cmd/go.mod)
   - [`launcher/go.mod`](launcher/go.mod)
 
