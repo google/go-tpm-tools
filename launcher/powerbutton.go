@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -249,39 +249,55 @@ func (p *powerButtonListener) waitForShutdown() error {
 	}
 }
 
+// openPowerButton opens the power button device. Tests replace it so they never
+// read the power button of the test machine.
+var openPowerButton = newPowerButtonListener
+
 // hostShutdown returns a channel that is closed when the host shuts down the VM.
-func hostShutdown(ctx context.Context, hardened bool, powerButton *powerButtonListener, logger logging.Logger) <-chan struct{} {
-	shutdown := make(chan struct{})
+// The caller must call stop to release the resources that hostShutdown holds.
+func hostShutdown(hardened bool, logger logging.Logger) (shutdown <-chan struct{}, stop func()) {
+	ch := make(chan struct{})
 
 	// In a hardened image, the launcher monitors the power button to detect a shutdown.
 	if hardened {
-		// May be nil if listener initialization failed, which is not critical and is logged at that time.
-		if powerButton != nil {
-			go func() {
-				if err := powerButton.waitForShutdown(); err != nil {
-					if !errors.Is(err, os.ErrClosed) {
-						logger.Error(err.Error())
-					}
-					return
-				}
-				close(shutdown)
-			}()
+		powerButton, err := openPowerButton(logger)
+		if err != nil {
+			// Not critical: the workload gets no SIGTERM when the host shuts down the VM.
+			logger.Error(err.Error())
+			return ch, func() {}
 		}
-		return shutdown
+		go func() {
+			if err := powerButton.waitForShutdown(); err != nil {
+				if !errors.Is(err, os.ErrClosed) {
+					logger.Error(err.Error())
+				}
+				return
+			}
+			close(ch)
+		}()
+		return ch, sync.OnceFunc(func() {
+			if err := powerButton.Close(); err != nil {
+				logger.Error("failed to close power button listener", "err", err.Error())
+			}
+		})
 	}
 
 	// In a debug image, logind sends SIGTERM to the launcher.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM)
+	done := make(chan struct{})
 	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGTERM)
 		defer signal.Stop(sig)
 
 		select {
-		case <-ctx.Done():
+		case <-done:
 		case s := <-sig:
 			logger.Info("received a signal", "sig", s)
-			close(shutdown)
+			close(ch)
 		}
 	}()
-	return shutdown
+	return ch, sync.OnceFunc(func() {
+		signal.Stop(sig)
+		close(done)
+	})
 }
