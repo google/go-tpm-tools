@@ -11,3 +11,9 @@ then
 	# poweroff after 2 min
 	shutdown --poweroff +2
 fi
+
+if [[ $EXIT_STATUS -eq 5 ]]
+then
+	# the host shuts down the VM, poweroff with no delay
+	shutdown --poweroff now
+fi

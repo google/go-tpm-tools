@@ -26,15 +26,17 @@ const (
 	successRC = 0 // workload successful (no reboot)
 	failRC    = 1 // workload or launcher internal failed (no reboot)
 	// panic() returns 2
-	rebootRC = 3 // reboot
-	holdRC   = 4 // hold
+	rebootRC   = 3 // reboot
+	holdRC     = 4 // hold
+	poweroffRC = 5 // the host shuts down the VM (poweroff with no delay)
 )
 
 var rcMessage = map[int]string{
-	successRC: "workload finished successfully, shutting down the VM",
-	failRC:    "workload or launcher error, shutting down the VM",
-	rebootRC:  "rebooting VM",
-	holdRC:    "VM remains running",
+	successRC:  "workload finished successfully, shutting down the VM",
+	failRC:     "workload or launcher error, shutting down the VM",
+	rebootRC:   "rebooting VM",
+	holdRC:     "VM remains running",
+	poweroffRC: "host is shutting down the VM, powering off",
 }
 
 // BuildCommit shows the commit when building the binary, set by -ldflags when building
@@ -161,27 +163,45 @@ func main() {
 			logger.Info(exitMessage, "exit_code", exitCode)
 		}
 	}()
-	if err = launcher.StartLauncher(ctx, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
+	shutdown, stop := launcher.HostShutdown(launchSpec.Hardened, logger)
+	defer stop()
+	if err = launcher.StartLauncher(ctx, shutdown, launchSpec, logger, serialConsole, pinnedClient, googleClient, prebuiltModulesDigest); err != nil {
 		logger.Error(err.Error())
-		var tpmOpenErr *launcher.TPMOpenError
-		if errors.As(err, &tpmOpenErr) {
-			exitCode = rebootRC
-			return
-		}
-		var tpmInitErr *launcher.TPMInitError
-		if errors.As(err, &tpmInitErr) {
-			exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
-			return
-		}
 	}
+	exitCode = launcherExitCode(logger, launchSpec, shutdown, start, err)
+}
 
-	workloadDuration := time.Since(start)
-	logger.Info("Workload completed",
-		"workload", launchSpec.ImageRef,
-		"workload_execution_sec", workloadDuration.Seconds(),
-	)
+// launcherExitCode returns the exit code for err, the result of StartLauncher,
+// and logs the workload completion. A host shutdown takes precedence over err
+// and the restart policy.
+func launcherExitCode(logger logging.Logger, launchSpec spec.LaunchSpec, shutdown <-chan struct{}, start time.Time, err error) int {
+	select {
+	case <-shutdown:
+		return hostShutdownExitCode(launchSpec.Hardened)
+	default:
+	}
+	var tpmOpenErr *launcher.TPMOpenError
+	if errors.As(err, &tpmOpenErr) {
+		return rebootRC
+	}
+	var tpmInitErr *launcher.TPMInitError
+	if !errors.As(err, &tpmInitErr) {
+		logger.Info("Workload completed",
+			"workload", launchSpec.ImageRef,
+			"workload_execution_sec", time.Since(start).Seconds(),
+		)
+	}
+	return getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+}
 
-	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+// hostShutdownExitCode returns the exit code to use when the host shuts down the VM.
+// The restart policy does not apply because the host stops the VM.
+func hostShutdownExitCode(isHardened bool) int {
+	// if in a debug image, will always hold
+	if !isHardened {
+		return holdRC
+	}
+	return poweroffRC
 }
 
 func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) int {
