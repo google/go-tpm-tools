@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -378,7 +378,7 @@ func (s *LaunchSpec) LogFriendly() LaunchSpec {
 // ImageRef (tee-image-reference) is required, will return an error if
 // ImageRef is not presented in the metadata.
 func GetLaunchSpec(ctx context.Context, logger logging.Logger, client *metadata.Client) (LaunchSpec, error) {
-	expPath := path.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+	expPath := filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
 	return getLaunchSpec(ctx, logger, client, expPath, readCmdline)
 }
 
