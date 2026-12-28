@@ -24,10 +24,11 @@ substitutions:
 
 
 steps:
-- name: 'gcr.io/cloud-builders/curl'
+- name: 'gcr.io/cloud-builders/gcloud'
   id: DownloadGoogleRoots
   waitFor: ['-']
-  args: ['-sSL', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
+  entrypoint: 'curl'
+  args: ['-fsSL', '--proto', '=https', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
 
 # determine the base image
 - name: 'gcr.io/cloud-builders/gcloud'
