@@ -816,16 +816,24 @@ func TestMeasureCELEvents(t *testing.T) {
 				}}
 			}
 
+			var separatorCallbackCalled bool
 			r := ContainerRunner{
 				attestAgent:      fakeAgent,
 				deviceROTManager: device.NewROTManager(rots),
 				container:        fakeContainer,
 				launchSpec:       tc.launchSpec,
 				logger:           logging.SimpleLogger(),
+				onSeparator: func() {
+					separatorCallbackCalled = true
+				},
 			}
 
 			if err := r.measureCELEvents(ctx); err != nil {
 				t.Errorf("failed to measureCELEvents: %v", err)
+			}
+
+			if !separatorCallbackCalled {
+				t.Errorf("onSeparator callback was not invoked after LaunchSeparatorType")
 			}
 
 			if !cmp.Equal(gotEvents, tc.wantCELEvents) {
