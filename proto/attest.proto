@@ -239,6 +239,8 @@ message AttestedCosState {
   SemanticVersion launcher_version = 3;
   HealthMonitoringState health_monitoring = 4;
   GpuDeviceState gpu_device_state = 5;
+  // Opaque workload-supplied events recorded after LaunchSeparatorType.
+  repeated bytes workload_events = 6;
 }
 
 message EfiApp {
