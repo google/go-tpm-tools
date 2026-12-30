@@ -3,6 +3,7 @@
 package cosign
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -39,7 +40,8 @@ func (s Sig) Payload() ([]byte, error) {
 	// The payload bytes are uploaded to an OCI registry as blob, and are referenced by digest.
 	// This digiest is embedded into the OCI image manifest as a layer via a descriptor (see https://github.com/opencontainers/image-spec/blob/main/descriptor.md).
 	// Here we compare the digest of the blob data with the layer digest to verify if this blob is associated with the layer.
-	if digest.FromBytes(s.Blob) != s.Layer.Digest {
+	sum := sha256.Sum256(s.Blob)
+	if digest.NewDigestFromBytes(digest.SHA256, sum[:]) != s.Layer.Digest {
 		return nil, errors.New("an unmatched payload digest is paired with a layer descriptor digest")
 	}
 	return s.Blob, nil
