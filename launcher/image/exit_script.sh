@@ -11,3 +11,9 @@ then
 	# poweroff after 2 min
 	shutdown --poweroff +2
 fi
+
+if [[ "${EXIT_CODE:-}" == "exited" && "${EXIT_STATUS:-}" == "4" ]]
+then
+	# hold VM running (debug image)
+	echo "exit_script: keeping VM running (exit status 4)" > /dev/console
+fi
