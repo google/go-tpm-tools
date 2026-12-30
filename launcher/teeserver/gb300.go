@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,14 +14,23 @@ import (
 	"sync/atomic"
 
 	attestationpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/attestation"
+	"github.com/google/go-tpm-tools/cel"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 const (
 	gpuSetReadyStateEndpoint = "/v1/gpu:setReadyState"
+	eventsEndpoint           = "/v1/events"
 	maxSetReadyStateBodySize = 4 * 1024
 	challengeSize            = 32
+
+	// maxWorkloadEventBytes caps the decoded workload event payload accepted by
+	// POST /v1/events. It reserves 10 bytes for the two 5-byte CEL and CosTlv
+	// headers so the encoded event stays within the attestation agent's 64 KiB
+	// workload event limit.
+	maxWorkloadEventBytes      = 64*1024 - 10
+	eventsJSONEnvelopeOverhead = 4 * 1024
 )
 
 // GB300Config carries explicit GB300 Confidential Computing dependencies for
@@ -222,4 +232,93 @@ func decodeStrictJSON(raw []byte, dst any) error {
 		return errors.New("trailing data after JSON object")
 	}
 	return nil
+}
+
+type recordWorkloadEventRequest struct {
+	Payload string `json:"payload"`
+}
+
+// recordWorkloadEvent handles POST /v1/events on GB300 CC hosts. It decodes a
+// base64 workload payload and measures it as cel.WorkloadEventType (12) once
+// LaunchSeparator has been measured and POST /v1/gpu:setReadyState has
+// succeeded.
+func (a *attestHandler) recordWorkloadEvent(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		a.logAndWriteHTTPError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	if r.Body == nil {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, errors.New("request body is required"))
+		return
+	}
+
+	maxBody := int64(base64.StdEncoding.EncodedLen(maxWorkloadEventBytes)) + eventsJSONEnvelopeOverhead
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, fmt.Errorf("reading request body: %w", err))
+		return
+	}
+	if int64(len(raw)) > maxBody {
+		a.logAndWriteHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds maximum size of %d bytes", maxBody))
+		return
+	}
+
+	var req recordWorkloadEventRequest
+	if err := decodeStrictJSON(raw, &req); err != nil {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Payload == "" {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, errors.New("payload is required"))
+		return
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(req.Payload)
+	if err != nil {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, fmt.Errorf("payload must be valid base64: %w", err))
+		return
+	}
+	if len(decoded) == 0 {
+		a.logAndWriteHTTPError(w, http.StatusBadRequest, errors.New("payload must not be empty"))
+		return
+	}
+	if len(decoded) > maxWorkloadEventBytes {
+		a.logAndWriteHTTPError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("decoded payload size %d exceeds maximum %d bytes", len(decoded), maxWorkloadEventBytes))
+		return
+	}
+
+	a.logger.Info(fmt.Sprintf("%s called", eventsEndpoint))
+
+	state := a.gb300
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	if !state.separatorMeasured.Load() {
+		a.logAndWriteHTTPError(w, http.StatusPreconditionFailed, errors.New("launch separator has not been measured yet"))
+		return
+	}
+	switch state.latch {
+	case latchConflict:
+		a.logAndWriteHTTPError(w, http.StatusConflict, fmt.Errorf("gpu ready-state verification previously failed: %s", state.latchError))
+		return
+	case latchUnset:
+		a.logAndWriteHTTPError(w, http.StatusPreconditionFailed, errors.New("gpu ready state must succeed before recording workload events"))
+		return
+	}
+
+	ev := cel.CosTlv{
+		EventType:    cel.WorkloadEventType,
+		EventContent: decoded,
+	}
+	if err := a.attestAgent.MeasureEvent(ev); err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.AlreadyExists {
+			a.logAndWriteHTTPError(w, http.StatusTooManyRequests, fmt.Errorf("workload event already recorded: %w", err))
+			return
+		}
+		a.logAndWriteHTTPError(w, http.StatusInternalServerError, fmt.Errorf("measuring workload event: %w", err))
+		return
+	}
+
+	writeEmptyJSONOK(w)
 }

@@ -193,6 +193,7 @@ func (a *attestHandler) Handler() http.Handler {
 	mux.HandleFunc(hostAttestationEndpoint, a.getHostAttestation)
 	if a.gb300 != nil {
 		mux.HandleFunc(gpuSetReadyStateEndpoint, a.setGPUReadyState)
+		mux.HandleFunc(eventsEndpoint, a.recordWorkloadEvent)
 	}
 	return mux
 }
