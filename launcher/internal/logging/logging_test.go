@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -383,16 +384,11 @@ func TestJSONSeverityWriter(t *testing.T) {
 	})
 
 	t.Run("constructor helpers", func(t *testing.T) {
-		infoW := NewJSONInfoWriter()
-		jsonInfo, ok := infoW.(*JSONSeverityWriter)
-		if !ok || jsonInfo.Target != os.Stdout || jsonInfo.Severity != "INFO" {
-			t.Errorf("NewJSONInfoWriter() = %+v, want Target:os.Stdout, Severity:INFO", infoW)
+		if w := NewJSONInfoWriter(); w.Target != os.Stdout || w.Severity != "INFO" {
+			t.Errorf("NewJSONInfoWriter() = {Target: %v, Severity: %q}, want {Target: os.Stdout, Severity: \"INFO\"}", w.Target, w.Severity)
 		}
-
-		errW := NewJSONErrorWriter()
-		jsonErr, ok := errW.(*JSONSeverityWriter)
-		if !ok || jsonErr.Target != os.Stderr || jsonErr.Severity != "ERROR" {
-			t.Errorf("NewJSONErrorWriter() = %+v, want Target:os.Stderr, Severity:ERROR", errW)
+		if w := NewJSONErrorWriter(); w.Target != os.Stderr || w.Severity != "ERROR" {
+			t.Errorf("NewJSONErrorWriter() = {Target: %v, Severity: %q}, want {Target: os.Stderr, Severity: \"ERROR\"}", w.Target, w.Severity)
 		}
 	})
 
@@ -409,6 +405,128 @@ func TestJSONSeverityWriter(t *testing.T) {
 			t.Errorf("Expected n < len(input) on error per io.Writer standard, got n=%d, len=%d", n, len(input))
 		}
 	})
+}
+
+func TestJSONSeverityWriter_SplitWrites(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{
+			name:   "json_line_split_across_writes",
+			chunks: []string{`{"severity":"WARNING","mess`, `age":"slow query"}` + "\n"},
+			want:   `{"message":"slow query","severity":"WARNING"}` + "\n",
+		},
+		{
+			name:   "plain_line_split_across_three_writes",
+			chunks: []string{"hello ", "wor", "ld\nnext line\n"},
+			want:   `{"message":"hello world","severity":"INFO"}` + "\n" + `{"message":"next line","severity":"INFO"}` + "\n",
+		},
+		{
+			name:   "crlf_split_between_writes",
+			chunks: []string{"windows line\r", "\n"},
+			want:   `{"message":"windows line","severity":"INFO"}` + "\n",
+		},
+		{
+			name:   "unterminated_line_is_held",
+			chunks: []string{"done\n", "no newline yet"},
+			want:   `{"message":"done","severity":"INFO"}` + "\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writer := &JSONSeverityWriter{Target: &buf, Severity: "INFO"}
+			for _, chunk := range tc.chunks {
+				if n, err := writer.Write([]byte(chunk)); err != nil || n != len(chunk) {
+					t.Fatalf("JSONSeverityWriter.Write(%q) = (%d, %v), want (%d, nil)", chunk, n, err, len(chunk))
+				}
+			}
+			if got := buf.String(); got != tc.want {
+				t.Errorf("JSONSeverityWriter.Write(%q) wrote %q, want %q", tc.chunks, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestJSONSeverityWriter_Flush(t *testing.T) {
+	var buf bytes.Buffer
+	writer := &JSONSeverityWriter{Target: &buf, Severity: "ERROR"}
+
+	if err := writer.Flush(); err != nil || buf.Len() != 0 {
+		t.Fatalf("Flush() with nothing held = %v and wrote %q, want nil and nothing", err, buf.String())
+	}
+	if _, err := writer.Write([]byte("panic: last words")); err != nil {
+		t.Fatalf("Write() = %v, want nil", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("Write() of an unterminated line wrote %q, want nothing until Flush", buf.String())
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("Flush() = %v, want nil", err)
+	}
+	want := `{"message":"panic: last words","severity":"ERROR"}` + "\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Flush() wrote %q, want %q", got, want)
+	}
+
+	buf.Reset()
+	if err := writer.Flush(); err != nil || buf.Len() != 0 {
+		t.Errorf("second Flush() = %v and wrote %q, want nil and nothing", err, buf.String())
+	}
+}
+
+func TestJSONSeverityWriter_OverlongLine(t *testing.T) {
+	var buf bytes.Buffer
+	writer := &JSONSeverityWriter{Target: &buf, Severity: "INFO"}
+
+	long := strings.Repeat("x", maxPendingLineBytes+1)
+	if _, err := writer.Write([]byte(long)); err != nil {
+		t.Fatalf("Write() = %v, want nil", err)
+	}
+	want := `{"message":"` + long + `","severity":"INFO"}` + "\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Write() of a %d-byte unterminated line wrote %d bytes, want it written out at once (%d bytes)", len(long), len(got), len(want))
+	}
+
+	buf.Reset()
+	if _, err := writer.Write([]byte("tail\n")); err != nil {
+		t.Fatalf("Write() = %v, want nil", err)
+	}
+	if got, want := buf.String(), `{"message":"tail","severity":"INFO"}`+"\n"; got != want {
+		t.Errorf("Write() after an overlong line wrote %q, want %q", got, want)
+	}
+}
+
+// TestJSONSeverityWriter_MatchesJSONMarshal checks that plain-text records are
+// the same bytes json.Marshal produces, including its HTML and Unicode escaping.
+func TestJSONSeverityWriter_MatchesJSONMarshal(t *testing.T) {
+	lines := []string{
+		`quote " and backslash \`,
+		"tab\tbell\x07form feed\f",
+		"<script>alert(1)</script> & more",
+		"line separator \u2028 paragraph separator \u2029",
+		"invalid utf-8 \xff\xfe",
+		"emoji \U0001F600 and accents éè",
+		"  leading and trailing spaces  ",
+		"{not json",
+	}
+	for _, line := range lines {
+		var buf bytes.Buffer
+		writer := &JSONSeverityWriter{Target: &buf, Severity: "INFO"}
+		if _, err := writer.Write([]byte(line + "\n")); err != nil {
+			t.Fatalf("Write(%q) = %v, want nil", line, err)
+		}
+		want, err := json.Marshal(map[string]string{"severity": "INFO", "message": line})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := buf.String(); got != string(want)+"\n" {
+			t.Errorf("Write(%q) wrote %q, want %q", line, got, string(want)+"\n")
+		}
+	}
 }
 
 func TestJSONSeverityWriter_JSONPassThrough(t *testing.T) {
@@ -515,4 +633,36 @@ func TestJSONSeverityWriter_JSONPassThrough(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeCounter discards its input and counts Write calls.
+type writeCounter struct{ writes int }
+
+func (c *writeCounter) Write(p []byte) (int, error) {
+	c.writes++
+	return len(p), nil
+}
+
+// benchmarkJSONSeverityWriter writes a 100-line chunk per op, similar to the
+// buffered copies containerd makes from the workload's stdout and stderr.
+func benchmarkJSONSeverityWriter(b *testing.B, line string) {
+	chunk := []byte(strings.Repeat(line+"\n", 100))
+	target := &writeCounter{}
+	writer := &JSONSeverityWriter{Target: target, Severity: "INFO"}
+	b.SetBytes(int64(len(chunk)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := writer.Write(chunk); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(target.writes)/float64(b.N), "writes/op")
+}
+
+func BenchmarkJSONSeverityWriterPlainText(b *testing.B) {
+	benchmarkJSONSeverityWriter(b, "2026/12/21 20:19:28 handled request path=/v1/items status=200 latency=12ms")
+}
+
+func BenchmarkJSONSeverityWriterJSON(b *testing.B) {
+	benchmarkJSONSeverityWriter(b, `{"severity":"WARNING","message":"slow query","component":"db","latency_ms":250,"trace":"abc123"}`)
 }
