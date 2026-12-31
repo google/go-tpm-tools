@@ -308,6 +308,10 @@ func (p LaunchPolicy) Verify(ls LaunchSpec) error {
 		return fmt.Errorf("logging redirection only allowed on debug environment by image")
 	}
 
+	if err := validateGB300LogRedirect(&ls); err != nil {
+		return err
+	}
+
 	monitoringPolicy := p.DebugImageMonitoring
 	if ls.Hardened {
 		monitoringPolicy = p.HardenedImageMonitoring

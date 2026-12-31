@@ -9,4 +9,6 @@ const (
 	ContainerRuntimeMountPath = "/run/container_launcher/"
 	// AttestationVerifierTokenFilename defines the name of the file the attestation token is stored in.
 	AttestationVerifierTokenFilename = "attestation_verifier_claims_token"
+	// ExperimentDataFilename defines the name of the file storing synced experiment flags.
+	ExperimentDataFilename = "experiment_data"
 )

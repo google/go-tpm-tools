@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"cloud.google.com/go/auth/httptransport"
 	"cloud.google.com/go/compute/metadata"
 	"github.com/google/go-tpm-tools/launcher"
+	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 	"github.com/google/go-tpm-tools/launcher/launcherfile"
 	"github.com/google/go-tpm-tools/launcher/spec"
@@ -43,7 +46,10 @@ var BuildCommit = "dev"
 // prebuiltModulesDigest is the SHA-256 digest of the prebuilt GPU kernel modules archive for the base COS image, set by -ldflags when building.
 var prebuiltModulesDigest string
 
-const serialConsoleFile = "/dev/console"
+const (
+	serialConsoleFile = "/dev/console"
+	cmdlineFile       = "/proc/cmdline"
+)
 
 const welcomeMessage = "TEE container launcher initiating"
 const exitMessage = "TEE container launcher exiting"
@@ -64,35 +70,41 @@ func main() {
 		os.Exit(exitCode)
 	}()
 
-	serialConsole, err := os.OpenFile(serialConsoleFile, os.O_WRONLY, 0)
+	expPath := filepath.Join(launcherfile.HostTmpPath, launcherfile.ExperimentDataFilename)
+	serialConsole, bootstrapLogger, err := initBootstrapLogger(cmdlineFile, expPath, serialConsoleFile, os.Stderr)
 	if err != nil {
 		log.Default().Printf("Failed to open serial console: %v", err)
 		exitCode = failRC
 		log.Default().Printf("%s, exit code: %d (%s)\n", exitMessage, exitCode, rcMessage[exitCode])
 		return
 	}
-	defer serialConsole.Close()
-
-	serialLogger := logging.NewSerialLogger(serialConsole)
+	defer func() {
+		if serialConsole != nil {
+			serialConsole.Close()
+		}
+	}()
 
 	pool, err := launcher.GoogleCertPool()
 	if err != nil {
-		serialLogger.Error(fmt.Sprintf("failed to load Google root certificates: %v", err))
+		bootstrapLogger.Error(fmt.Sprintf("failed to load Google root certificates: %v", err))
 		exitCode = failRC
-		serialLogger.Error(exitMessage, "exit_code", exitCode, "exit_msg", rcMessage[exitCode])
+		bootstrapLogger.Error(exitMessage, "exit_code", exitCode, "exit_msg", rcMessage[exitCode])
 		return
 	}
 
 	cloudLogger, err := logging.NewCloudLogger(ctx, pool)
 	if err != nil {
-		serialLogger.Error(fmt.Sprintf("failed to initialize cloud logging: %v", err))
+		bootstrapLogger.Error(fmt.Sprintf("failed to initialize cloud logging: %v", err))
 		exitCode = failRC
-		serialLogger.Error(exitMessage, "exit_code", exitCode, "exit_msg", rcMessage[exitCode])
+		bootstrapLogger.Error(exitMessage, "exit_code", exitCode, "exit_msg", rcMessage[exitCode])
 		return
 	}
 	defer cloudLogger.Close()
 
-	logger := logging.DualLogger(cloudLogger, serialLogger)
+	logger := cloudLogger
+	if serialConsole != nil {
+		logger = logging.DualLogger(cloudLogger, bootstrapLogger)
+	}
 
 	pinnedTransport, err := launcher.PinnedHTTPTransport(pool)
 	if err != nil {
@@ -123,7 +135,10 @@ func main() {
 
 	// Get RestartPolicy and IsHardened from spec
 	mdsClient := metadata.NewClient(nil)
-	launchSpec, err := spec.GetLaunchSpec(ctx, logger, mdsClient)
+	launchSpec, logger, serialConsole, err := loadLaunchSpec(
+		func() (spec.LaunchSpec, error) { return spec.GetLaunchSpec(ctx, logger, mdsClient) },
+		cmdlineFile, expPath, cloudLogger, logger, serialConsole, os.Stderr,
+	)
 	if err != nil {
 		logger.Error(fmt.Sprintf("failed to get launchspec, make sure you're running inside a GCE VM: %v", err))
 		// if cannot get launchSpec, exit directly
@@ -182,6 +197,78 @@ func main() {
 	)
 
 	exitCode = getExitCode(launchSpec.Hardened, launchSpec.RestartPolicy, err)
+}
+
+// initBootstrapLogger opens consolePath and returns a serial bootstrap logger
+// unless hardened GB300 CC mode requires disabling serial output. When
+// disabled, it never opens consolePath and routes bootstrap logs and
+// slog.Default() to fallback (os.Stderr, captured in journald).
+func initBootstrapLogger(cmdlinePath, expPath, consolePath string, fallback io.Writer) (*os.File, logging.Logger, error) {
+	if shouldDisableSerial(cmdlinePath, expPath) {
+		return nil, logging.NewFallbackLogger(fallback), nil
+	}
+	serialConsole, err := os.OpenFile(consolePath, os.O_WRONLY, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	return serialConsole, logging.NewSerialLogger(serialConsole), nil
+}
+
+// disableSerial redirects slog.Default() to fallback, closes serialConsole if
+// open, and returns cloudLogger so no further launcher output reaches serial.
+func disableSerial(cloudLogger logging.Logger, serialConsole *os.File, fallback io.Writer) (logging.Logger, *os.File) {
+	logging.NewFallbackLogger(fallback)
+	if serialConsole != nil {
+		serialConsole.Close()
+	}
+	return cloudLogger, nil
+}
+
+// loadLaunchSpec fetches the LaunchSpec and ensures hardened GB300 CC mode
+// never retains a serial console logger or handle, even if experiments were
+// loaded dynamically during GetLaunchSpec (including when GetLaunchSpec fails
+// after writing experiment_data).
+func loadLaunchSpec(
+	getSpec func() (spec.LaunchSpec, error),
+	cmdlinePath, expPath string,
+	cloudLogger, logger logging.Logger,
+	serialConsole *os.File,
+	fallback io.Writer,
+) (spec.LaunchSpec, logging.Logger, *os.File, error) {
+	launchSpec, err := getSpec()
+	if err != nil {
+		if shouldDisableSerial(cmdlinePath, expPath) {
+			logger, serialConsole = disableSerial(cloudLogger, serialConsole, fallback)
+		}
+		return spec.LaunchSpec{}, logger, serialConsole, err
+	}
+	if launchSpec.Hardened && launchSpec.Experiments.GB300CCMode {
+		logger, serialConsole = disableSerial(cloudLogger, serialConsole, fallback)
+	}
+	return launchSpec, logger, serialConsole, nil
+}
+
+// shouldDisableSerial reports whether launcher logs must stay off /dev/console.
+// On GB300 CC mode, only an unambiguous debug kernel command line may use the
+// serial console; hardened, missing, or ambiguous command lines fail closed so
+// launcher and workload data never reaches the untrusted serial console.
+func shouldDisableSerial(cmdlinePath, experimentDataPath string) bool {
+	exps, err := experiments.New(experimentDataPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		// The experiments file exists but could not be read or parsed; fail
+		// closed unless the kernel command line unambiguously selects a debug
+		// image.
+	} else if !exps.GB300CCMode {
+		return false
+	}
+	cmdline, err := os.ReadFile(cmdlinePath)
+	if err != nil {
+		return true
+	}
+	return !spec.IsDebugCmdline(string(cmdline))
 }
 
 func getExitCode(isHardened bool, restartPolicy spec.RestartPolicy, err error) int {

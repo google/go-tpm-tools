@@ -140,6 +140,33 @@ func NewSerialLogger(serialConsole *os.File) Logger {
 	return &serialLogger{slg: slg}
 }
 
+// NewFallbackLogger returns a Logger that writes structured JSON to w with
+// Cloud Logging "severity" and "message" fields (matching Fluent Bit's JSON
+// parser) and sets it as the default slog logger. The caller retains ownership
+// of w and is responsible for closing it if needed.
+func NewFallbackLogger(w io.Writer) Logger {
+	h := slog.NewJSONHandler(w, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) != 0 {
+				return a
+			}
+			switch a.Key {
+			case slog.LevelKey:
+				a.Key = "severity"
+				if lvl, ok := a.Value.Any().(slog.Level); ok && lvl == slog.LevelWarn {
+					a.Value = slog.StringValue("WARNING")
+				}
+			case slog.MessageKey:
+				a.Key = "message"
+			}
+			return a
+		},
+	})
+	slg := slog.New(h)
+	slog.SetDefault(slg)
+	return &slogger{slg: slg}
+}
+
 // NullLogger returns a Logger that discards all logs.
 func NullLogger() Logger {
 	return &nullLogger{}

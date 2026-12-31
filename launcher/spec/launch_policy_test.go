@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/internal/launchermount"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 )
@@ -385,6 +386,78 @@ func TestVerify(t *testing.T) {
 			LaunchSpec{
 				LogRedirect: Nowhere,
 				Hardened:    false,
+			},
+			false,
+		},
+		{
+			"log redirect (always, everywhere, hardened GB300): err",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: Everywhere,
+				Hardened:    true,
+				Experiments: experiments.Experiments{GB300CCMode: true},
+			},
+			true,
+		},
+		{
+			"log redirect (always, serial, hardened GB300): err",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: Serial,
+				Hardened:    true,
+				Experiments: experiments.Experiments{GB300CCMode: true},
+			},
+			true,
+		},
+		{
+			"log redirect (always, cloudlogging, hardened GB300): noerr",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: CloudLogging,
+				Hardened:    true,
+				Experiments: experiments.Experiments{GB300CCMode: true},
+			},
+			false,
+		},
+		{
+			"log redirect (always, nowhere, hardened GB300): noerr",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: Nowhere,
+				Hardened:    true,
+				Experiments: experiments.Experiments{GB300CCMode: true},
+			},
+			false,
+		},
+		{
+			"log redirect (always, everywhere, debug GB300): noerr",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: Everywhere,
+				Hardened:    false,
+				Experiments: experiments.Experiments{GB300CCMode: true},
+			},
+			false,
+		},
+		{
+			"log redirect (always, serial, debug GB300): noerr",
+			LaunchPolicy{
+				AllowedLogRedirect: always,
+			},
+			LaunchSpec{
+				LogRedirect: Serial,
+				Hardened:    false,
+				Experiments: experiments.Experiments{GB300CCMode: true},
 			},
 			false,
 		},
