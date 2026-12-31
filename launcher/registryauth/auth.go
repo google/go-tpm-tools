@@ -31,10 +31,10 @@ func RetrieveAuthToken(ctx context.Context, client *metadata.Client) (oauth2.Tok
 	return token, nil
 }
 
-// isGoogleRegistry reports whether host is a Google Artifact Registry or
-// Container Registry host. Only these hosts get the service account token, and
-// only through the client with pinned roots.
-func isGoogleRegistry(host string) bool {
+// IsGoogleRegistry reports whether host is a Google Artifact Registry or
+// Container Registry host. Google credentials must only be sent to hosts for
+// which it returns true.
+func IsGoogleRegistry(host string) bool {
 	host, err := idna.Lookup.ToASCII(host)
 	if err != nil {
 		return false
@@ -50,7 +50,7 @@ func Resolver(token string, googleClient *http.Client) remotes.Resolver {
 
 	credentials := func(host string) (string, string, error) {
 		// append the token if is talking to Artifact Registry or GCR Registry
-		if isGoogleRegistry(host) {
+		if IsGoogleRegistry(host) {
 			return "_token", token, nil
 		}
 		return "", "", nil
@@ -73,7 +73,7 @@ func Resolver(token string, googleClient *http.Client) remotes.Resolver {
 
 	options.Hosts = func(host string) ([]docker.RegistryHost, error) {
 		// Delegate to the pinned Google client handler for Google artifact registries
-		if isGoogleRegistry(host) {
+		if IsGoogleRegistry(host) {
 			return googleHosts(host)
 		}
 		// Fallback to the default OS trust store handler for all other registries

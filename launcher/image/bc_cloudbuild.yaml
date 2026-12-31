@@ -19,18 +19,13 @@ steps:
            'cp',
            'gs://${_BASE_IMAGE_PROJECT}_raw-images/${_BASE_IMAGE}.tar.gz',
            './src_image.tar.gz']
-  - name: 'gcr.io/cloud-builders/docker'
+  - name: 'gcr.io/cloud-builders/gcloud'
     id: 'SaveWSDContainerImage'
     waitFor: ['-']
-    entrypoint: 'bash'
+    entrypoint: './launcher/exportrootfs'
     args:
-      - '-c'
-      - |
-        set -e
-        docker pull ${_WSD_CONTAINER_IMAGE_REF}
-        container_id=$$(docker create ${_WSD_CONTAINER_IMAGE_REF})
-        docker export "$${container_id}" -o /workspace/wsd_rootfs.tar
-        docker rm "$${container_id}"
+      - '-image=${_WSD_CONTAINER_IMAGE_REF}'
+      - '-output=/workspace/wsd_rootfs.tar'
   - name: 'alpine'
     id: 'ExtractRawImage'
     waitFor: ['DownloadImageFromGCS']

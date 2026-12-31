@@ -79,8 +79,8 @@ func TestIsGoogleRegistry(t *testing.T) {
 		"Us-West1-Docker.Pkg.Dev",
 	})
 	for _, host := range googleHosts {
-		if !isGoogleRegistry(host) {
-			t.Errorf("isGoogleRegistry(%q) = false, want true", host)
+		if !IsGoogleRegistry(host) {
+			t.Errorf("IsGoogleRegistry(%q) = false, want true", host)
 		}
 	}
 	for _, host := range []string{
@@ -100,8 +100,8 @@ func TestIsGoogleRegistry(t *testing.T) {
 		"docker.io",
 		"ghcr.io",
 	} {
-		if isGoogleRegistry(host) {
-			t.Errorf("isGoogleRegistry(%q) = true, want false", host)
+		if IsGoogleRegistry(host) {
+			t.Errorf("IsGoogleRegistry(%q) = true, want false", host)
 		}
 	}
 }
