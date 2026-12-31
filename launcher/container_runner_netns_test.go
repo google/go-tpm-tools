@@ -73,6 +73,13 @@ func TestOpenPortsNetns(t *testing.T) {
 	for _, ns := range []string{hostNS, ctrNS, peerNS} {
 		run(t, "ip", "netns", "add", ns)
 		t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", ns).Run() })
+		// Disable DAD for auto-generated link-local addresses (the nodad flag only covers
+		// manually added addresses). Forwarded IPv6 traffic across the bridge falls back to
+		// the bridge's link-local address for neighbor solicitation. Linux silently drops
+		// those probes while the address is tentative. Both all and default must be 0
+		// because addrconf_dad_begin checks both devconf_all and the device's inherited
+		// accept_dad.
+		run(t, "ip", "netns", "exec", ns, "sysctl", "-q", "-w", "net.ipv6.conf.all.accept_dad=0", "net.ipv6.conf.default.accept_dad=0")
 	}
 
 	br := cniNet.bridge
@@ -124,6 +131,10 @@ func TestOpenPortsNetns(t *testing.T) {
 	for _, cmd := range setup {
 		run(t, cmd[0], cmd[1:]...)
 	}
+	// Link-local address creation on the bridge runs asynchronously via linkwatch and
+	// addrconf_wq after the bridge port gets carrier. Wait until it is non-tentative before
+	// dialing so neighbor solicitation on forwarded IPv6 packets has a usable source address.
+	waitForLinkLocal(t, hostNS, br)
 
 	// The container serves the exposed port. The peer serves the exposed port and another port.
 	// Each listener answers with its name, so the checks below can tell which side answered.
@@ -301,6 +312,34 @@ func run(t *testing.T, name string, args ...string) {
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+}
+
+// waitForLinkLocal polls until dev in ns has a non-tentative, non-optimistic IPv6 link-local
+// address ready for neighbor solicitation.
+func waitForLinkLocal(t *testing.T, ns, dev string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), cmdTimeout)
+	defer cancel()
+	args := []string{"-n", ns, "-6", "-o", "addr", "show", "dev", dev, "scope", "link", "-tentative", "-optimistic", "-dadfailed"}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput()
+		if err != nil && ctx.Err() == nil {
+			t.Fatalf("ip %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		if err == nil && strings.TrimSpace(string(out)) != "" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			diagCtx, diagCancel := context.WithTimeout(context.Background(), cmdTimeout)
+			defer diagCancel()
+			addrOut, _ := exec.CommandContext(diagCtx, "ip", "-n", ns, "-6", "addr", "show", "dev", dev).CombinedOutput()
+			t.Fatalf("timed out waiting for ready IPv6 link-local address on %s in %s:\n%s", dev, ns, addrOut)
+		case <-ticker.C:
+		}
 	}
 }
 
