@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -56,6 +57,7 @@ func TestPullImageWithRetries(t *testing.T) {
 
 				attempts := 0
 				_, err := pullImageWithRetries(
+					t.Context(),
 					func() (containerd.Image, error) {
 						attempts++
 						return tc.imagePuller(attempts)
@@ -67,6 +69,62 @@ func TestPullImageWithRetries(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestPullImageWithRetries_StopsOnCancelDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		attempts := 0
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := pullImageWithRetries(
+				ctx,
+				func() (containerd.Image, error) {
+					attempts++
+					return nil, errors.New("transient pull error")
+				},
+				pullImageBackoffPolicy,
+			)
+			errCh <- err
+		}()
+
+		synctest.Wait()
+		cancel()
+
+		err := <-errCh
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("pullImageWithRetries() error = %v, want %v", err, context.Canceled)
+		}
+		if attempts != 1 {
+			t.Errorf("pullImageWithRetries() attempts = %d, want 1", attempts)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("pullImageWithRetries() waited %v after cancel, want 0", elapsed)
+		}
+	})
+}
+
+func TestPullImageWithRetries_SkipsAttemptWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	called := false
+
+	_, err := pullImageWithRetries(
+		ctx,
+		func() (containerd.Image, error) {
+			called = true
+			return &fakeImage{}, nil
+		},
+		pullImageBackoffPolicy,
+	)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("pullImageWithRetries() error = %v, want %v", err, context.Canceled)
+	}
+	if called {
+		t.Error("pullImageWithRetries() called fetch on canceled context")
 	}
 }
 

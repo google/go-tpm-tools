@@ -14,8 +14,10 @@ substitutions:
   '_LOUHI_FLOW_ID': '41685197-997a-4b7b-82ac-c031bdeaddd3'
   '_BC_BASE_IMAGE': 'cos-bc-guest-125-19216-903-43'
   '_BC_BASE_IMAGE_SHA256': '87d1b708e31e94ed0a1fe28c192cc749f164279d9e852280fd0f602b13eb85dd'
+  '_BC_BASE_IMAGE_GUEST_OS_FEATURES': 'GVNIC,IDPF,SEV_CAPABLE,SEV_LIVE_MIGRATABLE,SEV_LIVE_MIGRATABLE_V2,SEV_SNP_CAPABLE,SNP_SVSM_CAPABLE,TDX_CAPABLE,UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE'
   '_BC_DEBUG_IMAGE': 'cos-bcdbg-guest-125-19216-903-43'
   '_BC_DEBUG_IMAGE_SHA256': 'f3b6f0f8d192d9a061c5e547ac6b5d9b8354a8f14474e212baa11ae78dd3b49b'
+  '_BC_DEBUG_IMAGE_GUEST_OS_FEATURES': 'GVNIC,IDPF,SEV_CAPABLE,SEV_LIVE_MIGRATABLE,SEV_LIVE_MIGRATABLE_V2,SEV_SNP_CAPABLE,SNP_SVSM_CAPABLE,TDX_CAPABLE,UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE'
   '_WSD_CONTAINER_IMAGE_REF': 'us-docker.pkg.dev/confidential-space-images-dev/key-protection-module-images/key-protection-module:48d5ea8'
   '_POLLING_INTERVAL': '10'
   '_ITA_API_KEY': 'fake-key'
@@ -24,10 +26,11 @@ substitutions:
 
 
 steps:
-- name: 'gcr.io/cloud-builders/curl'
+- name: 'gcr.io/cloud-builders/gcloud'
   id: DownloadGoogleRoots
   waitFor: ['-']
-  args: ['-sSL', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
+  entrypoint: 'curl'
+  args: ['-fsSL', '--proto', '=https', 'https://pki.goog/roots.pem', '-o', 'launcher/image/google_roots.pem']
 
 # determine the base image
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -177,18 +180,21 @@ steps:
     set -exuo pipefail
 
     echo "building the debug image with BC customizer with the base image: ${_BC_DEBUG_IMAGE}"
+    subs=(
+      "_BASE_IMAGE=${_BC_DEBUG_IMAGE}"
+      "_BASE_IMAGE_PROJECT=${BASE_IMAGE_PROJECT}"
+      "_BASE_IMAGE_SHA256=${_BC_DEBUG_IMAGE_SHA256}"
+      "_BASE_IMAGE_GUEST_OS_FEATURES=${_BC_DEBUG_IMAGE_GUEST_OS_FEATURES}"
+      "_OUTPUT_IMAGE_FAMILY=${OUTPUT_IMAGE_FAMILY}"
+      "_OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME}"
+      "_IMAGE_ENV=debug"
+      "_BUCKET_NAME=${BUCKET_NAME}"
+      "_ACOS_BUCKET_NAME=${BC_ACOS_BUCKET}"
+      "_WSD_CONTAINER_IMAGE_REF=${WSD_CONTAINER_IMAGE_REF}"
+    )
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
-    --region us-west1 \
-    --substitutions \
-    _BASE_IMAGE=${_BC_DEBUG_IMAGE},\
-    _BASE_IMAGE_PROJECT=${BASE_IMAGE_PROJECT},\
-    _BASE_IMAGE_SHA256=${_BC_DEBUG_IMAGE_SHA256},\
-    _OUTPUT_IMAGE_FAMILY=${OUTPUT_IMAGE_FAMILY},\
-    _OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME},\
-    _IMAGE_ENV=debug,\
-    _BUCKET_NAME=${BUCKET_NAME},\
-    _ACOS_BUCKET_NAME=${BC_ACOS_BUCKET},\
-    _WSD_CONTAINER_IMAGE_REF=${WSD_CONTAINER_IMAGE_REF}
+      --region us-west1 \
+      --substitutions "^;^$(IFS=';'; printf '%s' "${subs[*]}")"
     exit
 
 - name: 'gcr.io/cloud-builders/gcloud'
@@ -208,18 +214,21 @@ steps:
     set -exuo pipefail
 
     echo "building the hardened image with BC customizer with the base image: ${_BC_BASE_IMAGE}"
+    subs=(
+      "_BASE_IMAGE=${_BC_BASE_IMAGE}"
+      "_BASE_IMAGE_PROJECT=${BASE_IMAGE_PROJECT}"
+      "_BASE_IMAGE_SHA256=${_BC_BASE_IMAGE_SHA256}"
+      "_BASE_IMAGE_GUEST_OS_FEATURES=${_BC_BASE_IMAGE_GUEST_OS_FEATURES}"
+      "_OUTPUT_IMAGE_FAMILY=${OUTPUT_IMAGE_FAMILY}"
+      "_OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME}"
+      "_IMAGE_ENV=hardened"
+      "_BUCKET_NAME=${BUCKET_NAME}"
+      "_ACOS_BUCKET_NAME=${BC_ACOS_BUCKET}"
+      "_WSD_CONTAINER_IMAGE_REF=${WSD_CONTAINER_IMAGE_REF}"
+    )
     bash /workspace/launcher/submit_build.sh --polling-interval=$_POLLING_INTERVAL --config=launcher/image/bc_cloudbuild.yaml \
-    --region us-west1 \
-    --substitutions \
-    _BASE_IMAGE=${_BC_BASE_IMAGE},\
-    _BASE_IMAGE_PROJECT=${BASE_IMAGE_PROJECT},\
-    _BASE_IMAGE_SHA256=${_BC_BASE_IMAGE_SHA256},\
-    _OUTPUT_IMAGE_FAMILY=${OUTPUT_IMAGE_FAMILY},\
-    _OUTPUT_IMAGE_NAME=${OUTPUT_IMAGE_NAME},\
-    _IMAGE_ENV=hardened,\
-    _BUCKET_NAME=${BUCKET_NAME},\
-    _ACOS_BUCKET_NAME=${BC_ACOS_BUCKET},\
-    _WSD_CONTAINER_IMAGE_REF=${WSD_CONTAINER_IMAGE_REF}
+      --region us-west1 \
+      --substitutions "^;^$(IFS=';'; printf '%s' "${subs[*]}")"
     exit
 
 - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
@@ -244,6 +253,12 @@ steps:
       exit 0
     fi
 
+    BC_ACOS_BUCKET="${BC_ACOS_BUCKET%/}"
+    if [ -z "${BC_ACOS_BUCKET}" ]; then
+      echo "BC_ACOS_BUCKET must be specified when triggering Louhi." >&2
+      exit 1
+    fi
+
     PR_EMAIL=$(git log -1 --format='%ae' 2>/dev/null || true)
     if [[ "${PR_EMAIL}" != *@google.com ]]; then
       PR_EMAIL="noreply@google.com"
@@ -257,8 +272,10 @@ steps:
       PR_NUMBER=$(python3 launcher/fetch_pr_number.py "${COMMIT_SHA}" 2>/dev/null || true)
     fi
 
-    DEBUG_URL="gs://${BC_ACOS_BUCKET}/${OUTPUT_IMAGE_PREFIX}-bc-debug-${OUTPUT_IMAGE_SUFFIX}.tar.gz"
-    HARDENED_URL="gs://${BC_ACOS_BUCKET}/${OUTPUT_IMAGE_PREFIX}-bc-hardened-${OUTPUT_IMAGE_SUFFIX}.tar.gz"
+    DEBUG_IMAGE="${OUTPUT_IMAGE_PREFIX}-bc-debug-${OUTPUT_IMAGE_SUFFIX}"
+    HARDENED_IMAGE="${OUTPUT_IMAGE_PREFIX}-bc-hardened-${OUTPUT_IMAGE_SUFFIX}"
+    DEBUG_URL="gs://${BC_ACOS_BUCKET}/${DEBUG_IMAGE}/${DEBUG_IMAGE}.tar.gz"
+    HARDENED_URL="gs://${BC_ACOS_BUCKET}/${HARDENED_IMAGE}/${HARDENED_IMAGE}.tar.gz"
 
     echo "Triggering Louhi flow ${LOUHI_FLOW_ID}"
     gcloud pubsub topics publish "${LOUHI_TRIGGER_TOPIC}" \

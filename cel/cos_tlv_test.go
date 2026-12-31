@@ -152,3 +152,24 @@ func TestParseEnvVar(t *testing.T) {
 		})
 	}
 }
+
+// TestCosTypeValues pins the wire values of the COS event types. The values are
+// part of the attestation format and are shared with other parsers, so they must
+// never change.
+func TestCosTypeValues(t *testing.T) {
+	tests := []struct {
+		name string
+		got  CosType
+		want uint8
+	}{
+		{"ImageRefType", ImageRefType, 0},
+		{"LaunchSeparatorType", LaunchSeparatorType, 8},
+		{"GPUDeviceAttestationBindingType", GPUDeviceAttestationBindingType, 11},
+		{"WorkloadEventType", WorkloadEventType, 12},
+	}
+	for _, tc := range tests {
+		if uint8(tc.got) != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, tc.got, tc.want)
+		}
+	}
+}

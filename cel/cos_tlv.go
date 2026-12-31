@@ -49,6 +49,9 @@ const (
 	MemoryMonitorType
 	GpuCCModeType
 	GPUDeviceAttestationBindingType
+	// WorkloadEventType is an opaque event recorded by the workload after
+	// LaunchSeparatorType.
+	WorkloadEventType
 )
 
 // CosTlv is a specific event type created for the COS (Google Container-Optimized OS),

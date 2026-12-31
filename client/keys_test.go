@@ -1,21 +1,21 @@
-package client_test
+package client
 
 import (
 	"io"
 	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpmutil"
 
-	"github.com/google/go-tpm-tools/client"
 	"github.com/google/go-tpm-tools/internal/test"
 )
 
 func TestNameMatchesPublicArea(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-	ek, err := client.EndorsementKeyRSA(rwc)
+	defer CheckedClose(t, rwc)
+	ek, err := EndorsementKeyRSA(rwc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,12 +32,12 @@ func TestNameMatchesPublicArea(t *testing.T) {
 
 func TestCreateSigningKeysInHierarchies(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-	template := client.AKTemplateRSA()
+	defer CheckedClose(t, rwc)
+	template := AKTemplateRSA()
 
 	// We are not authorized to create keys in the Platform Hierarchy
 	for _, hierarchy := range []tpmutil.Handle{tpm2.HandleOwner, tpm2.HandleEndorsement, tpm2.HandleNull} {
-		key, err := client.NewKey(rwc, hierarchy, template)
+		key, err := NewKey(rwc, hierarchy, template)
 		if err != nil {
 			t.Errorf("Hierarchy %+v: %s", hierarchy, err)
 		} else {
@@ -48,13 +48,13 @@ func TestCreateSigningKeysInHierarchies(t *testing.T) {
 
 func TestCachedRSAKeys(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
+	defer CheckedClose(t, rwc)
 	keys := []struct {
 		name   string
-		getKey func(io.ReadWriter) (*client.Key, error)
+		getKey func(io.ReadWriter) (*Key, error)
 	}{
-		{"SRK", client.StorageRootKeyRSA},
-		{"EK", client.EndorsementKeyRSA},
+		{"SRK", StorageRootKeyRSA},
+		{"EK", EndorsementKeyRSA},
 	}
 
 	for _, k := range keys {
@@ -101,18 +101,18 @@ func TestCachedRSAKeys(t *testing.T) {
 
 func TestKeyCreation(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
+	defer CheckedClose(t, rwc)
 
 	keys := []struct {
 		name   string
-		getKey func(io.ReadWriter) (*client.Key, error)
+		getKey func(io.ReadWriter) (*Key, error)
 	}{
-		{"SRK-ECC", client.StorageRootKeyECC},
-		{"EK-ECC", client.EndorsementKeyECC},
-		{"AK-ECC", client.AttestationKeyECC},
-		{"SRK-RSA", client.StorageRootKeyRSA},
-		{"EK-RSA", client.EndorsementKeyRSA},
-		{"AK-RSA", client.AttestationKeyRSA},
+		{"SRK-ECC", StorageRootKeyECC},
+		{"EK-ECC",EndorsementKeyECC},
+		{"AK-ECC", AttestationKeyECC},
+		{"SRK-RSA", StorageRootKeyRSA},
+		{"EK-RSA", EndorsementKeyRSA},
+		{"AK-RSA", AttestationKeyRSA},
 	}
 
 	for _, k := range keys {
@@ -128,38 +128,38 @@ func TestKeyCreation(t *testing.T) {
 
 func BenchmarkKeyCreation(b *testing.B) {
 	rwc := test.GetTPM(b)
-	defer client.CheckedClose(b, rwc)
+	defer CheckedClose(b, rwc)
 
 	benchmarks := []struct {
 		name   string
-		getKey func(io.ReadWriter) (*client.Key, error)
+		getKey func(io.ReadWriter) (*Key, error)
 	}{
-		{"SRK-ECC-Cached", client.StorageRootKeyECC},
-		{"EK-ECC-Cached", client.EndorsementKeyECC},
-		{"AK-ECC-Cached", client.AttestationKeyECC},
+		{"SRK-ECC-Cached", StorageRootKeyECC},
+		{"EK-ECC-Cached", EndorsementKeyECC},
+		{"AK-ECC-Cached", AttestationKeyECC},
 
-		{"SRK-ECC", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleOwner, client.SRKTemplateECC())
+		{"SRK-ECC", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleOwner, SRKTemplateECC())
 		}},
-		{"EK-ECC", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleEndorsement, client.DefaultEKTemplateECC())
+		{"EK-ECC", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleEndorsement, DefaultEKTemplateECC())
 		}},
-		{"AK-ECC", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleOwner, client.AKTemplateECC())
+		{"AK-ECC", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleOwner, AKTemplateECC())
 		}},
 
-		{"SRK-RSA-Cached", client.StorageRootKeyRSA},
-		{"EK-RSA-Cached", client.EndorsementKeyRSA},
-		{"AK-RSA-Cached", client.AttestationKeyRSA},
+		{"SRK-RSA-Cached", StorageRootKeyRSA},
+		{"EK-RSA-Cached", EndorsementKeyRSA},
+		{"AK-RSA-Cached", AttestationKeyRSA},
 
-		{"SRK-RSA", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleEndorsement, client.SRKTemplateRSA())
+		{"SRK-RSA", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleEndorsement, SRKTemplateRSA())
 		}},
-		{"EK-RSA", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleOwner, client.DefaultEKTemplateRSA())
+		{"EK-RSA", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleOwner, DefaultEKTemplateRSA())
 		}},
-		{"AK-RSA", func(rw io.ReadWriter) (*client.Key, error) {
-			return client.NewKey(rw, tpm2.HandleOwner, client.AKTemplateRSA())
+		{"AK-RSA", func(rw io.ReadWriter) (*Key, error) {
+			return NewKey(rw, tpm2.HandleOwner, AKTemplateRSA())
 		}},
 	}
 
@@ -187,9 +187,9 @@ func BenchmarkKeyCreation(b *testing.B) {
 
 func TestSetCert(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
+	defer CheckedClose(t, rwc)
 
-	key, err := client.AttestationKeyECC(rwc)
+	key, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Unable to create key: %v", err)
 	}
@@ -203,8 +203,8 @@ func TestSetCert(t *testing.T) {
 
 func TestSetCertFailsIfCertificateIsNotForKey(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-	key, err := client.AttestationKeyECC(rwc)
+	defer CheckedClose(t, rwc)
+	key, err := AttestationKeyECC(rwc)
 	if err != nil {
 		t.Fatalf("Unable to create key: %v", err)
 	}
@@ -218,9 +218,9 @@ func TestSetCertFailsIfCertificateIsNotForKey(t *testing.T) {
 
 func TestLoadCachedKey(t *testing.T) {
 	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
+	defer CheckedClose(t, rwc)
 
-	createdKey, err := client.NewKey(rwc, tpm2.HandleNull, client.SRKTemplateRSA())
+	createdKey, err := NewKey(rwc, tpm2.HandleNull, SRKTemplateRSA())
 	if err != nil {
 		t.Fatalf("NewKey() returned error: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestLoadCachedKey(t *testing.T) {
 
 	for _, k := range handles {
 		t.Run(k.name, func(t *testing.T) {
-			loadedKey, err := client.LoadCachedKey(rwc, createdKey.Handle(), client.NullSession{})
+			loadedKey, err := LoadCachedKey(rwc, createdKey.Handle(), NullSession{})
 			if k.errExpected && err == nil {
 				t.Fatal("LoadCachedKey() returned successfully, expected error")
 			} else if !k.errExpected && err != nil {
@@ -249,6 +249,89 @@ func TestLoadCachedKey(t *testing.T) {
 
 			if !reflect.DeepEqual(createdKey, loadedKey) {
 				t.Errorf("Loaded key does not match created key")
+			}
+		})
+	}
+}
+
+func writeTestNV(t *testing.T, rw io.ReadWriter, index uint32, attrs tpm2.NVAttr, data []byte) {
+	t.Helper()
+	h := tpmutil.Handle(index)
+	if err := tpm2.NVDefineSpace(rw, tpm2.HandleOwner, h, "", "", nil, attrs, uint16(len(data))); err != nil {
+		t.Fatalf("NVDefineSpace(0x%x) failed: %v", index, err)
+	}
+	for off := 0; off < len(data); off += 512 {
+		end := min(off+512, len(data))
+		if err := tpm2.NVWrite(rw, tpm2.HandleOwner, h, "", data[off:end], uint16(off)); err != nil {
+			t.Fatalf("NVWrite(0x%x, offset=%d) failed: %v", index, off, err)
+		}
+	}
+}
+
+func TestTrySetCertificateFromNvram(t *testing.T) {
+	test.SkipForRealTPM(t)
+
+	testIdx := EKCertNVIndexECC
+	validCert := test.GetTestCertForKey(t, test.LeafKey.Public())
+
+	testcases := []struct{
+		name string
+		setup func(t *testing.T, rwc io.ReadWriter)
+		wantCertParseErr bool  // Returned from function.
+		wantCertReadErr bool   // Set in key.CertReadErr.
+	} {
+		{
+			name: "valid cert",
+			setup: func(t *testing.T, rwc io.ReadWriter) {
+				writeTestNV(t, rwc, testIdx, tpm2.AttrOwnerWrite|tpm2.AttrOwnerRead,validCert.Raw)
+			},
+			wantCertParseErr: false,
+			wantCertReadErr: false,
+		},
+		{
+			name: "cert read error",
+			setup: func(_ *testing.T, _ io.ReadWriter) { }, // No NV data to read.
+			wantCertParseErr: false,
+			wantCertReadErr: true,
+		},
+		{
+			name: "cert parse error",
+			setup: func(t *testing.T, rwc io.ReadWriter) {
+				writeTestNV(t, rwc, testIdx, tpm2.AttrOwnerWrite|tpm2.AttrOwnerRead, []byte("not a cert"))
+			},
+			wantCertParseErr: true,
+			wantCertReadErr: false,
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Set up fake TPM.
+			rwc := test.GetTPM(t)
+			t.Cleanup(func() {
+				CheckedClose(t, rwc)
+			})
+			tc.setup(t, rwc)
+
+			k := &Key{rw: rwc, pubKey: test.LeafKey.Public()}
+			err := k.trySetCertificateFromNvram(testIdx)
+
+			// Confirm whether the function returned a parsing error.
+			if (err != nil) != tc.wantCertParseErr {
+				t.Errorf("trySetCertificateFromNvram() returned error %v, wantCertParseErr=%v", err, tc.wantCertParseErr)
+			}
+
+			// Confirm whether a cert read error was set in the key.
+			if (k.certReadErr != nil) != tc.wantCertReadErr {
+				t.Errorf("trySetCertificateFromNvram() set CertReadErr=%v, wantCertReadErr=%v", k.certReadErr, tc.wantCertReadErr)
+			}
+
+			// If there were no errors, confirm that the cert was set in the key.
+			if !tc.wantCertParseErr && !tc.wantCertReadErr {
+				gotCert := k.Cert()
+				if !cmp.Equal(gotCert, validCert) {
+					t.Errorf("trySetCertificateFromNvram() set Cert=%v, wantCert=%v", gotCert, validCert)
+				}
 			}
 		})
 	}
