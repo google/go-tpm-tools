@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-sev-guest/proto/sevsnp"
 	tgtest "github.com/google/go-tdx-guest/testing"
 	tgtestclient "github.com/google/go-tdx-guest/testing/client"
 	tgtestdata "github.com/google/go-tdx-guest/testing/testdata"
@@ -283,5 +285,23 @@ func TestVerifyDebugRejectsUnknownFormat(t *testing.T) {
 	args := []string{"verify", "debug", "--nonce", "1234", "--format", "json"}
 	if err := execute(args, nil); !errors.Is(err, errUnknownFormat) {
 		t.Errorf("execute(%q) = %v, want %v", args, err, errUnknownFormat)
+	}
+}
+
+func TestVerifyGceTechnologySevSnpDisablesCertFetching(t *testing.T) {
+	att := &pb.Attestation{
+		TeeAttestation: &pb.Attestation_SevSnpAttestation{
+			SevSnpAttestation: &sevsnp.Attestation{
+				Report: &sevsnp.Report{Version: 3},
+			},
+		},
+	}
+	err := verifyGceTechnology(att, nil)
+	const want = "missing VCEK certificate"
+	if err == nil {
+		t.Fatalf("verifyGceTechnology() = nil, want %q", want)
+	}
+	if diff := cmp.Diff(want, err.Error()); diff != "" {
+		t.Errorf("verifyGceTechnology() error diff (-want +got):\n%s", diff)
 	}
 }

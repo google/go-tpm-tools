@@ -30,8 +30,7 @@ func sevSnpDefaultValidateOpts(tpmNonce []byte) *validate.Options {
 // verifySevSnpAttestation checks that the SEV-SNP attestation report matches expectations for the
 // product.
 func verifySevSnpAttestation(attestation *spb.Attestation, opts *verifySnpOpts) error {
-	// Check that the report is signed by a valid AMD key. Do not check revocations. This must be
-	// done before validation to ensure the certificates are filled in by the verify library.
+	// Check that the report is signed by a valid AMD key without checking revocations.
 	if err := sv.SnpAttestation(attestation, opts.Verification); err != nil {
 		return err
 	}
