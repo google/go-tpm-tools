@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/go-tpm-tools/proto/tpm"
 	"github.com/google/go-tpm-tools/verifier"
 	"github.com/google/go-tpm-tools/verifier/models"
@@ -22,17 +21,6 @@ import (
 	tpb "github.com/google/go-tdx-guest/proto/tdx"
 	tgtestdata "github.com/google/go-tdx-guest/testing/testdata"
 	attestpb "github.com/google/go-tpm-tools/proto/attest"
-)
-
-var (
-	tokenOptionsCompareOpts = []cmp.Option{
-		cmpopts.IgnoreUnexported(ccpb.TokenOptions{}),
-		cmpopts.IgnoreUnexported(ccpb.TokenOptions_AwsPrincipalTagsOptions{}),
-		cmpopts.IgnoreUnexported(ccpb.AwsPrincipalTagsOptions{}),
-		cmpopts.IgnoreUnexported(ccpb.AwsPrincipalTagsOptions_AllowedPrincipalTags{}),
-		cmpopts.IgnoreUnexported(ccpb.AwsPrincipalTagsOptions_AllowedPrincipalTags_ContainerImageSignatures{}),
-		cmpopts.IgnoreUnexported(ccpb.VerifyConfidentialSpaceRequest_ConfidentialSpaceOptions{}),
-	}
 )
 
 // Make sure our conversion function can handle empty values.
@@ -436,7 +424,7 @@ func TestConvertTokenOptionsToREST(t *testing.T) {
 
 	for _, tc := range testCases {
 		pbTokenOpts := convertTokenOptionsToREST(tc.tokenOptions)
-		diff := cmp.Diff(tc.wantpb, pbTokenOpts, tokenOptionsCompareOpts...)
+		diff := cmp.Diff(tc.wantpb, pbTokenOpts, protocmp.Transform())
 		if diff != "" {
 			t.Errorf("%v: %s", tc.name, diff)
 		}
@@ -699,7 +687,7 @@ func TestConvertTokenOptionsToCSOptions(t *testing.T) {
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			gotOpts := convertToCSOpts(tc.tokenOpts)
-			if diff := cmp.Diff(gotOpts, tc.expectedOpts, tokenOptionsCompareOpts...); diff != "" {
+			if diff := cmp.Diff(gotOpts, tc.expectedOpts, protocmp.Transform()); diff != "" {
 				t.Errorf("convertToCSOpts did not return expected opts (-got, +want): %v", diff)
 			}
 		})
@@ -1031,30 +1019,13 @@ func TestConvertCSRequestToREST(t *testing.T) {
 		},
 	}
 
-	cmpOpts := append(
-		tokenOptionsCompareOpts,
-		cmpopts.IgnoreUnexported(ccpb.VerifyConfidentialSpaceRequest{}),
-		cmpopts.IgnoreUnexported(ccpb.TpmAttestation{}),
-		cmpopts.IgnoreUnexported(ccpb.TpmAttestation_Quote{}),
-		cmpopts.IgnoreUnexported(ccpb.TdxCcelAttestation{}),
-		cmpopts.IgnoreUnexported(ccpb.GceShieldedIdentity{}),
-		cmpopts.IgnoreUnexported(ccpb.GcpCredentials{}),
-		cmpopts.IgnoreUnexported(ccpb.VerifyConfidentialSpaceRequest_ConfidentialSpaceOptions{}),
-		cmpopts.IgnoreUnexported(ccpb.ContainerImageSignature{}),
-		cmpopts.IgnoreUnexported(ccpb.SignedEntity{}),
-		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation{}),
-		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_SinglePassthroughAttestation{}),
-		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_MultiGpuSecurePassthroughAttestation{}),
-		cmpopts.IgnoreUnexported(ccpb.NvidiaAttestation_GpuInfo{}),
-	)
-
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
 			gotReq, err := convertCSRequestToREST(tc.verifierReq)
 			if err != nil {
 				t.Fatalf("convertCSRequestToREST failed: %v", err)
 			}
-			if diff := cmp.Diff(gotReq, tc.expectedReq, cmpOpts...); diff != "" {
+			if diff := cmp.Diff(gotReq, tc.expectedReq, protocmp.Transform()); diff != "" {
 				t.Errorf("convertCSRequestToREST returned unexpected output (-got, +want): %v", diff)
 			}
 		})
@@ -1075,7 +1046,7 @@ func TestConvertCSResponseFromREST(t *testing.T) {
 	}
 
 	gotResp := convertCSResponseFromREST(csResp)
-	if diff := cmp.Diff(gotResp, expectedResp, cmpopts.IgnoreUnexported(status.Status{})); diff != "" {
+	if diff := cmp.Diff(gotResp, expectedResp, protocmp.Transform()); diff != "" {
 		t.Errorf("convertCSResponseFromREST(%v) did not return expected output(-got, +want): %v", csResp, diff)
 	}
 }
