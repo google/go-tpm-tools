@@ -18,7 +18,6 @@ import (
 	pb "github.com/google/go-tpm-tools/proto/attest"
 	"github.com/google/go-tpm-tools/verifier/util"
 	"github.com/google/go-tpm/legacy/tpm2"
-	"github.com/google/go-tpm/tpmutil"
 )
 
 func TestVerifyNoncePass(t *testing.T) {
@@ -90,7 +89,6 @@ func TestVerifyWithGCEAK(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[op.keyAlgo]))
 
 			var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
 			mock, err := util.NewMetadataServer(dummyInstance)
