@@ -9,6 +9,27 @@ substitutions:
   '_VM_SERVICE_ACCOUNT': 'default'
 
 steps:
+  - name: 'gcr.io/cloud-builders/gcloud'
+    id: 'CheckImageDoesNotExist'
+    automapSubstitutions: true
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      if [[ ! "${_OUTPUT_IMAGE_NAME}" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]]; then
+        echo "Invalid _OUTPUT_IMAGE_NAME: '${_OUTPUT_IMAGE_NAME}'" >&2
+        exit 1
+      fi
+      # cos-customizer finish-image-build exits 0 when the destination GCE image
+      # already exists. Without this check, duplicate names skip building and
+      # leave callers testing or exporting an earlier image.
+      if output="$(gcloud compute images describe --project="${PROJECT_ID}" --format="value(name)" -- "${_OUTPUT_IMAGE_NAME}" 2>&1)"; then
+        echo "Result image ${_OUTPUT_IMAGE_NAME} already exists in project ${PROJECT_ID}." >&2
+        exit 1
+      fi
+      if [[ "${output}" != *"The resource 'projects/${PROJECT_ID}/global/images/${_OUTPUT_IMAGE_NAME}' was not found"* ]]; then
+        echo "${output}" >&2
+        exit 1
+      fi
   - name: 'gcr.io/cos-cloud/cos-customizer:v20261214@sha256:974e5a71262d8509c1c6e24ee213244319198a9024c5171635afe91a67979543'
     args: ['start-image-build',
            '-build-context=launcher/image',
