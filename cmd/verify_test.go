@@ -93,11 +93,7 @@ func TestVerifyWithGCEAK(t *testing.T) {
 			defer tpm2.NVUndefineSpace(rwc, "", tpm2.HandlePlatform, tpmutil.Handle(getIndex[op.keyAlgo]))
 
 			var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
-			mock, err := util.NewMetadataServer(dummyInstance)
-			if err != nil {
-				t.Error(err)
-			}
-			defer mock.Stop()
+			startFakeMetadataServer(t, dummyInstance)
 
 			attestArgs := []string{"attest", "--nonce", op.nonce, "--key", "gceAK", "--algo", op.keyAlgo, "--output", file1, "--format", "binarypb", "--tee-technology", ""}
 			if err := execute(attestArgs, rwc); err != nil {
