@@ -2,21 +2,16 @@ module github.com/google/go-tpm-tools/agent
 
 go 1.26.2
 
-replace (
-	github.com/google/go-tpm-tools v0.4.6 => ../
-	github.com/google/go-tpm-tools/verifier v0.4.4 => ../verifier
-)
-
 require (
 	github.com/GoogleCloudPlatform/confidential-space/server v0.0.0-20261015094924-dba3d44e282b
 	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/go-cmp v0.7.0
-	github.com/google/go-eventlog v0.0.3-0.20260617163629-883cc5652c69
+	github.com/google/go-eventlog v0.0.3-0.20261001001437-1991f15bc4b0
 	github.com/google/go-tdx-guest v0.3.2-0.20250814004405-ffb0869e6f4d
 	github.com/google/go-tpm v0.9.8
-	github.com/google/go-tpm-tools v0.4.10-0.20260914213056-da471084bae5
-	github.com/google/go-tpm-tools/verifier v0.4.4
+	github.com/google/go-tpm-tools v0.4.12-0.20261230213817-7553c34fe171
+	github.com/google/go-tpm-tools/verifier v0.0.0-20261230213817-7553c34fe171
 	github.com/mdlayher/vsock v1.2.1
 	google.golang.org/grpc v1.81.1
 	google.golang.org/protobuf v1.36.12
