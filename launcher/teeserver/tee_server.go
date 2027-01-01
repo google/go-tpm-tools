@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	attestationpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/attestation"
 	"github.com/google/go-tpm-tools/agent"
@@ -35,6 +36,24 @@ const (
 	hostAttestationEndpoint   = "/v1/hostAttestation"
 	kpsAttestationServiceAddr = "192.168.100.3:50051"
 	wsdSocket                 = "/tmp/container_launcher/kmaserver-grpc.sock"
+)
+
+// Values for the structured token request log entry. The entry stays in the
+// VM's own Cloud Logging project and serial console, like all launcher logs.
+const (
+	// TokenRequestLogMessage is the message of the log entry written for every
+	// attestation token request served by the TEE server.
+	TokenRequestLogMessage = "attestation token request"
+
+	verifierGCA = "gca"
+	verifierITA = "ita"
+
+	requestTypeDefault = "default"
+	requestTypeCustom  = "custom"
+	requestTypeInvalid = "invalid"
+
+	tokenRequestStatusOK    = "ok"
+	tokenRequestStatusError = "error"
 )
 
 var clientErrorCodes = map[codes.Code]struct{}{
@@ -175,6 +194,10 @@ func (a *attestHandler) logAndWriteError(errStr string, status int, w http.Respo
 // For now this function will just read the content of the file and return.
 // Later, this function can use attestation agent to get a token directly.
 func (a *attestHandler) getToken(w http.ResponseWriter, r *http.Request) {
+	rec := &statusRecorder{ResponseWriter: w}
+	defer a.logTokenRequest(verifierGCA, r, rec, time.Now())
+	w = rec
+
 	w.Header().Set("Content-Type", "text/html")
 
 	a.logger.Info(fmt.Sprintf("%s called", gcaEndpoint))
@@ -189,6 +212,10 @@ func (a *attestHandler) getToken(w http.ResponseWriter, r *http.Request) {
 
 // getITAToken retrieves a attestation token signed by ITA.
 func (a *attestHandler) getITAToken(w http.ResponseWriter, r *http.Request) {
+	rec := &statusRecorder{ResponseWriter: w}
+	defer a.logTokenRequest(verifierITA, r, rec, time.Now())
+	w = rec
+
 	w.Header().Set("Content-Type", "text/html")
 
 	a.logger.Info(fmt.Sprintf("%s called", itaEndpoint))
@@ -201,6 +228,65 @@ func (a *attestHandler) getITAToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.attest(w, r, a.clients.ITA)
+}
+
+// statusRecorder wraps an http.ResponseWriter to remember the status code
+// written by a handler.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// statusCode returns the recorded status code, defaulting to 200 like net/http.
+func (s *statusRecorder) statusCode() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
+}
+
+// tokenRequestType maps the HTTP method to the kind of token requested.
+func tokenRequestType(method string) string {
+	switch method {
+	case http.MethodGet:
+		return requestTypeDefault
+	case http.MethodPost:
+		return requestTypeCustom
+	default:
+		return requestTypeInvalid
+	}
+}
+
+// logTokenRequest writes one structured log entry per token request, so that
+// token usage per verifier (GCA or ITA) can be counted with a logs-based metric.
+// It never logs request contents such as audiences, nonces, or tokens.
+func (a *attestHandler) logTokenRequest(verifierName string, r *http.Request, rec *statusRecorder, start time.Time) {
+	code := rec.statusCode()
+	result := tokenRequestStatusOK
+	if code >= http.StatusBadRequest {
+		result = tokenRequestStatusError
+	}
+	a.logger.Info(TokenRequestLogMessage,
+		"verifier", verifierName,
+		"request_type", tokenRequestType(r.Method),
+		"status", result,
+		"http_status", code,
+		"latency_ms", time.Since(start).Milliseconds(),
+	)
 }
 
 // parseFieldMask parses the field mask from the request.
