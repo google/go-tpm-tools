@@ -63,6 +63,18 @@ type attestHandler struct {
 	clients            AttestClients
 	kemAttester        KeyEndorsementAttester
 	bindingKeyAttester KeyEndorsementAttester
+	gb300              *gb300State
+}
+
+// Option configures optional TeeServer behavior.
+type Option func(*TeeServer)
+
+// WithGB300Config enables GB300 Confidential Computing endpoints and
+// ready-state verification latching on the TeeServer.
+func WithGB300Config(cfg *GB300Config) Option {
+	return func(s *TeeServer) {
+		s.gb300 = newGB300State(cfg)
+	}
 }
 
 // TeeServer is a server that can be called from a container through a unix
@@ -72,6 +84,16 @@ type TeeServer struct {
 	netListener        net.Listener
 	kemAttester        KeyEndorsementAttester
 	bindingKeyAttester KeyEndorsementAttester
+	gb300              *gb300State
+}
+
+// MarkLaunchSeparatorMeasured records that LaunchSeparatorType has been
+// measured into the attestation agent, unlocking GB300 post-separator
+// endpoints.
+func (s *TeeServer) MarkLaunchSeparatorMeasured() {
+	if s != nil {
+		s.gb300.markSeparatorMeasured()
+	}
 }
 
 // New creates a TeeServer with the given listener and dependencies.
@@ -82,8 +104,14 @@ func New(
 	logger logging.Logger,
 	bcMode bool,
 	clients AttestClients,
+	opts ...Option,
 ) (*TeeServer, error) {
 	server := &TeeServer{netListener: nl}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(server)
+		}
+	}
 	if bcMode {
 		kemAttester, err := newKPSKEMAttester()
 		if err != nil {
@@ -108,6 +136,7 @@ func New(
 			clients:            clients,
 			kemAttester:        server.kemAttester,
 			bindingKeyAttester: server.bindingKeyAttester,
+			gb300:              server.gb300,
 		}).Handler(),
 	}
 	return server, nil
@@ -162,6 +191,10 @@ func (a *attestHandler) Handler() http.Handler {
 	mux.HandleFunc(evidenceEndpoint, a.getAttestationEvidence)
 	mux.HandleFunc(endorsementEndpoint, a.getKeyEndorsement)
 	mux.HandleFunc(hostAttestationEndpoint, a.getHostAttestation)
+	if a.gb300 != nil {
+		mux.HandleFunc(gpuSetReadyStateEndpoint, a.setGPUReadyState)
+		mux.HandleFunc(eventsEndpoint, a.recordWorkloadEvent)
+	}
 	return mux
 }
 
@@ -224,6 +257,11 @@ func parseFieldMask(r *http.Request) *fieldmaskpb.FieldMask {
 func (a *attestHandler) getAttestationEvidence(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		a.logAndWriteHTTPError(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"))
+		return
+	}
+
+	if conflicted, reason := a.gb300.isConflicted(); conflicted {
+		a.logAndWriteHTTPError(w, http.StatusConflict, fmt.Errorf("gpu ready-state verification previously failed: %s", reason))
 		return
 	}
 

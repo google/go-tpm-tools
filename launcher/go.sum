@@ -26,6 +26,8 @@ github.com/AdamKorcz/go-118-fuzz-build v0.0.0-20231105174938-2b5cbb29f3e2/go.mod
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/GoogleCloudPlatform/confidential-space/server v0.0.0-20261015094924-dba3d44e282b h1:4xzx9RmtRC8A8+pL66E8ulqVTRnhjyB2rQ3IODHwpp0=
 github.com/GoogleCloudPlatform/confidential-space/server v0.0.0-20261015094924-dba3d44e282b/go.mod h1:45sKqrMk9m8VhKMWW2nJpepcbFl+oYhwJeHSnZ9U2NE=
+github.com/GoogleCloudPlatform/confidential-space/server v0.0.0-20261229073033-754fb6213837 h1:txdhehwZ/JbYQGg9khMbaCqPNZGsI2DUZwOJC+kWdp4=
+github.com/GoogleCloudPlatform/confidential-space/server v0.0.0-20261229073033-754fb6213837/go.mod h1:73DdjDIqtH9PSBe9NmDjRhY9CgwC3bYzhmtVrzTQ60c=
 github.com/GoogleCloudPlatform/key-protection-module v0.0.0-20260930181234-48d5ea8e3558 h1:P978wnYCyKbUW62wABcCZRu5DptM2VQLJiJygzvr31U=
 github.com/GoogleCloudPlatform/key-protection-module v0.0.0-20260930181234-48d5ea8e3558/go.mod h1:dp2gXtLTezVC0wNEZKJ0och5/xEUZvljnkniTo2IR1M=
 github.com/GoogleCloudPlatform/key-protection-module/keymanager/attestation_service v0.0.0-20260930181234-48d5ea8e3558 h1:/OJ4JMpqzRL5bTcB9ZpVUkAiSDVhXeFW5Im6qBSKybA=

@@ -13,6 +13,8 @@ import (
 	gpumanagerpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/gpumanager"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type testLogger struct {
@@ -217,5 +219,65 @@ func TestWaitForReadyContextCancelled(t *testing.T) {
 	healthz, _ := scripted(healthStep(gpumanagerpb.HealthState_HEALTH_STATE_PENDING, ""))
 	if err := waitForReady(ctx, healthz, time.Minute, time.Millisecond, &testLogger{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("waitForReady() with cancelled context = %v, want error wrapping %v", err, context.Canceled)
+	}
+}
+
+type fakeSetReadyStateServer struct {
+	gpumanagerpb.UnimplementedGpuManagerServiceServer
+	err error
+}
+
+func (f fakeSetReadyStateServer) SetReadyState(context.Context, *gpumanagerpb.SetReadyStateRequest) (*gpumanagerpb.SetReadyStateResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &gpumanagerpb.SetReadyStateResponse{}, nil
+}
+
+func TestSetReadyState(t *testing.T) {
+	testCases := []struct {
+		name     string
+		rpcErr   error
+		wantCode codes.Code
+	}{
+		{name: "success", rpcErr: nil, wantCode: codes.OK},
+		{name: "failed precondition", rpcErr: status.Error(codes.FailedPrecondition, "fabric not ready"), wantCode: codes.FailedPrecondition},
+		{name: "unavailable", rpcErr: status.Error(codes.Unavailable, "nvml busy"), wantCode: codes.Unavailable},
+		{name: "aborted", rpcErr: status.Error(codes.Aborted, "host shutting down"), wantCode: codes.Aborted},
+		{name: "internal", rpcErr: status.Error(codes.Internal, "driver error"), wantCode: codes.Internal},
+		{name: "unimplemented", rpcErr: status.Error(codes.Unimplemented, "unsupported"), wantCode: codes.Unimplemented},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := filepath.Join(t.TempDir(), "gpu-manager.sock")
+			lis, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatalf("net.Listen(%q) failed: %v", sock, err)
+			}
+			gs := grpc.NewServer()
+			gpumanagerpb.RegisterGpuManagerServiceServer(gs, fakeSetReadyStateServer{err: tc.rpcErr})
+			go gs.Serve(lis)
+			t.Cleanup(gs.Stop)
+
+			err = SetReadyState(t.Context(), sock)
+			if tc.wantCode == codes.OK {
+				if err != nil {
+					t.Fatalf("SetReadyState() = %v, want nil", err)
+				}
+				return
+			}
+			if got := status.Code(err); got != tc.wantCode {
+				t.Fatalf("SetReadyState() status code = %v (err=%v), want %v", got, err, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestSetReadyStateSocketMissing(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "missing.sock")
+	err := SetReadyState(t.Context(), sock)
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Fatalf("SetReadyState() on missing socket code = %v (err=%v), want %v", got, err, codes.Unavailable)
 	}
 }

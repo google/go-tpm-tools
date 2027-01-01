@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	attestationpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/attestation"
+	"github.com/google/go-tpm-tools/agent/device"
 	"github.com/google/go-tpm-tools/launcher/internal/experiments"
 	"github.com/google/go-tpm-tools/launcher/internal/logging"
 	"github.com/google/go-tpm-tools/launcher/spec"
@@ -232,5 +235,49 @@ func TestInitTPMSkipsTPMInBCAndGB300CCMode(t *testing.T) {
 				t.Errorf("initTPM() error = %v, want nil", err)
 			}
 		})
+	}
+}
+
+type fakeStage2NvidiaROT struct {
+	attestFunc func([]byte) (any, error)
+}
+
+func (f fakeStage2NvidiaROT) Vendor() device.Vendor        { return device.NvidiaGPU }
+func (f fakeStage2NvidiaROT) Attest(n []byte) (any, error) { return f.attestFunc(n) }
+
+func TestCollectStage2GPUReport(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x44}, 32)
+	want := &attestationpb.NvidiaAttestationReport{Nonce: nonce}
+
+	var gotNonce []byte
+	mgr := device.NewROTManager([]device.ROT{fakeStage2NvidiaROT{
+		attestFunc: func(n []byte) (any, error) {
+			gotNonce = append([]byte(nil), n...)
+			return want, nil
+		},
+	}})
+
+	got, err := collectStage2GPUReport(mgr, nonce)
+	if err != nil {
+		t.Fatalf("collectStage2GPUReport() = %v, want nil", err)
+	}
+	if !bytes.Equal(gotNonce, nonce) {
+		t.Errorf("ROT received nonce %x, want %x", gotNonce, nonce)
+	}
+	if got != want {
+		t.Errorf("collectStage2GPUReport() returned unexpected report pointer")
+	}
+
+	if _, err := collectStage2GPUReport(nil, nonce); err == nil {
+		t.Errorf("collectStage2GPUReport(nil) = nil, want error")
+	}
+	if _, err := collectStage2GPUReport(device.NewROTManager(nil), nonce); err == nil {
+		t.Errorf("collectStage2GPUReport(empty) = nil, want error")
+	}
+	badTypeMgr := device.NewROTManager([]device.ROT{fakeStage2NvidiaROT{
+		attestFunc: func([]byte) (any, error) { return "wrong", nil },
+	}})
+	if _, err := collectStage2GPUReport(badTypeMgr, nonce); err == nil {
+		t.Errorf("collectStage2GPUReport(wrong type) = nil, want error")
 	}
 }
