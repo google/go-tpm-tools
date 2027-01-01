@@ -55,6 +55,7 @@ type ContainerRunner struct {
 	serialConsole    *os.File
 	shutdown         <-chan struct{} // Closed on VM shutdown
 	cni              gocni.CNI
+	onSeparator      func()
 }
 
 const tokenFileTmp = ".token.tmp"
@@ -113,6 +114,7 @@ type RunnerConfig struct {
 	Logger           logging.Logger
 	SerialConsole    *os.File
 	Shutdown         <-chan struct{} // Closed on VM shutdown
+	OnSeparator      func()
 }
 
 // NewRunner returns a runner.
@@ -243,6 +245,7 @@ func NewRunner(ctx context.Context, cfg *RunnerConfig) (*ContainerRunner, error)
 		serialConsole:    serialConsole,
 		shutdown:         cfg.Shutdown,
 		cni:              cni,
+		onSeparator:      cfg.OnSeparator,
 	}, nil
 }
 
@@ -309,7 +312,13 @@ func (r *ContainerRunner) measureCELEvents(ctx context.Context) error {
 		EventType:    cel.LaunchSeparatorType,
 		EventContent: nil, // Success
 	}
-	return r.attestAgent.MeasureEvent(separator)
+	if err := r.attestAgent.MeasureEvent(separator); err != nil {
+		return err
+	}
+	if r.onSeparator != nil {
+		r.onSeparator()
+	}
+	return nil
 }
 
 // measureContainerClaims will measure various container claims into the COS

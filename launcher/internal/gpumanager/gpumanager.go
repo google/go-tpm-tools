@@ -23,6 +23,9 @@ const (
 	DefaultPollInterval = 5 * time.Second
 
 	rpcTimeout = 10 * time.Second
+	// setReadyStateTimeout exceeds gpu-manager's 30s SRS transition timeout and
+	// 40s shutdown wait budget so the client does not race the server.
+	setReadyStateTimeout = 45 * time.Second
 	// progressLogInterval is how often a steady GetHealthz result is logged again.
 	progressLogInterval = time.Minute
 )
@@ -54,6 +57,23 @@ func WaitForReady(ctx context.Context, socketPath string, timeout, pollInterval 
 		return client.GetHealthz(ctx, &gpumanagerpb.GetHealthzRequest{})
 	}
 	return waitForReady(ctx, healthz, timeout, pollInterval, logger)
+}
+
+// SetReadyState invokes gpu-manager's SetReadyState RPC over socketPath to
+// verify NVLink/NVLE readiness and transition the GPUs to SRS = 1. Any gRPC
+// status error is returned so callers can inspect it via status.FromError.
+func SetReadyState(ctx context.Context, socketPath string) error {
+	conn, err := grpc.NewClient("unix://"+socketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return fmt.Errorf("failed to create gpu-manager client for %s: %w", socketPath, err)
+	}
+	defer conn.Close()
+
+	rpcCtx, cancel := context.WithTimeout(ctx, setReadyStateTimeout)
+	defer cancel()
+
+	_, err = gpumanagerpb.NewGpuManagerServiceClient(conn).SetReadyState(rpcCtx, &gpumanagerpb.SetReadyStateRequest{})
+	return err
 }
 
 func waitForReady(ctx context.Context, healthz healthzFunc, timeout, pollInterval time.Duration, logger Logger) error {

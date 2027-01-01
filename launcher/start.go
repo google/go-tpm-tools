@@ -12,6 +12,7 @@ import (
 
 	"cloud.google.com/go/compute/metadata"
 	"cos.googlesource.com/cos/tools.git/src/cmd/cos_gpu_installer/deviceinfo"
+	attestationpb "github.com/GoogleCloudPlatform/confidential-space/server/proto/gen/attestation"
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/defaults"
 	"github.com/containerd/containerd/namespaces"
@@ -173,6 +174,20 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	if err != nil {
 		return err
 	}
+	var teeOpts []teeserver.Option
+	if launchSpec.Experiments.GB300CCMode {
+		teeOpts = append(teeOpts, teeserver.WithGB300Config(&teeserver.GB300Config{
+			SetGPUReadyState: func(c context.Context) error {
+				return gpumanager.SetReadyState(c, gpumanager.DefaultSocketPath)
+			},
+			CollectStage2GPU: func(nonce []byte) (*attestationpb.NvidiaAttestationReport, error) {
+				return collectStage2GPUReport(deviceROTManager, nonce)
+			},
+			// TODO: wire VerifyStage2GPU to bmsai-attestation-agent's Stage 2
+			// verification RPC once it is added to bmsai_agent.proto. Leaving it
+			// nil fails closed (HTTP 500) without calling SetReadyState.
+		}))
+	}
 	teeServer, err := teeserver.New(
 		ctx,
 		teeSocket,
@@ -180,6 +195,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		logger,
 		launchSpec.Experiments.BcMode,
 		attestClients,
+		teeOpts...,
 	)
 	if err != nil {
 		teeSocket.Close()
@@ -209,6 +225,7 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 		Logger:           logger,
 		SerialConsole:    serialConsole,
 		Shutdown:         shutdown,
+		OnSeparator:      teeServer.MarkLaunchSeparatorMeasured,
 	})
 	if err != nil {
 		return err
@@ -216,6 +233,25 @@ func StartLauncher(ctx context.Context, launchSpec spec.LaunchSpec, logger loggi
 	defer r.Close(ctx)
 
 	return r.Run(ctx)
+}
+
+func collectStage2GPUReport(rotManager *device.ROTManager, nonce []byte) (*attestationpb.NvidiaAttestationReport, error) {
+	if rotManager == nil {
+		return nil, errors.New("nil device ROT manager")
+	}
+	rots := rotManager.Lookup(device.NvidiaGPU)
+	if len(rots) != 1 {
+		return nil, fmt.Errorf("found %d Nvidia GPU ROTs, want 1", len(rots))
+	}
+	ev, err := rots[0].Attest(nonce)
+	if err != nil {
+		return nil, fmt.Errorf("collecting stage 2 GPU SPDM attestation: %w", err)
+	}
+	report, ok := ev.(*attestationpb.NvidiaAttestationReport)
+	if !ok {
+		return nil, fmt.Errorf("unexpected GPU attestation type %T", ev)
+	}
+	return report, nil
 }
 
 func initTPM(launchSpec spec.LaunchSpec, logger logging.Logger) (io.ReadWriteCloser, error) {
