@@ -81,24 +81,26 @@ func TestTokenWithGCEAK(t *testing.T) {
 			}
 			defer cloudLogClient.Close()
 
+			clients := tokenClients{
+				http:     mockAttestationServer.Server.Client(),
+				cloudLog: cloudLogClient,
+			}
 			opts := tokenOptions{
 				KeyAlgo:          op.algo,
 				VerifierEndpoint: mockAttestationServer.Server.URL,
 				CloudLog:         true,
 				Audience:         util.FakeCustomAudience,
-				HTTPClient:       mockAttestationServer.Server.Client(),
-				CloudLogClient:   cloudLogClient,
 			}
 
 			if op.fail {
 				opts.CustomNonces = []string{"fail test"}
-				_, err := runToken(context.Background(), rwc, opts)
+				_, err := runToken(context.Background(), rwc, clients, io.Discard, opts)
 				if err == nil || !strings.Contains(err.Error(), "googleapi: Error 400") {
 					t.Errorf("runToken() = %v, want error containing %q", err, "googleapi: Error 400")
 				}
 			} else {
 				opts.CustomNonces = []string{util.FakeCustomNonce[0], util.FakeCustomNonce[1]}
-				token, err := runToken(context.Background(), rwc, opts)
+				token, err := runToken(context.Background(), rwc, clients, io.Discard, opts)
 				if err != nil {
 					t.Errorf("runToken() failed: %v", err)
 				}
@@ -145,14 +147,14 @@ func TestCopiedCustomEventLogFile(t *testing.T) {
 	}
 	defer mockAttestationServer.Stop()
 
+	clients := tokenClients{http: mockAttestationServer.Server.Client()}
 	opts := tokenOptions{
 		KeyAlgo:          tpm2.AlgRSA,
 		VerifierEndpoint: mockAttestationServer.Server.URL,
 		EventLog:         test.Cos85AmdSevEventLog,
-		HTTPClient:       mockAttestationServer.Server.Client(),
 	}
 
-	token, err := runToken(context.Background(), rwc, opts)
+	token, err := runToken(context.Background(), rwc, clients, io.Discard, opts)
 	if err != nil {
 		t.Errorf("runToken() failed with custom event log: %v", err)
 	}
