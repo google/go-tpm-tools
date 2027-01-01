@@ -87,12 +87,12 @@ steps:
   id: ConfidentialGpuWorkloadTest
   waitFor: ['CreateTDXCVMWithConfidentialGPU']
   entrypoint: 'bash'
-  args: ['scripts/gpu/test_gpu_workload.sh', '${_VM_NAME_PREFIX}-${BUILD_ID}-tdxcvm-cgpu', 'us-east5-a']
+  args: ['scripts/gpu/test_gpu_workload.sh', '${_VM_NAME_PREFIX}-${BUILD_ID}-tdxcvm-cgpu', 'us-east5-a', '595.58.03', 'NVIDIA_H100_80GB']
 - name: 'gcr.io/cloud-builders/gcloud'
   id: RTXPro6000WorkloadTest
   waitFor: ['CreateSEVCVMWithRTXPro6000']
   entrypoint: 'bash'
-  args: ['scripts/gpu/test_gpu_workload.sh', '${_VM_NAME_PREFIX}-${BUILD_ID}-rtxpro6000']
+  args: ['scripts/gpu/test_gpu_workload.sh', '${_VM_NAME_PREFIX}-${BUILD_ID}-rtxpro6000', '', '595.112.07', 'NVIDIA_RTX_PRO_6000']
 - name: 'gcr.io/cloud-builders/gcloud'
   id: NoGpuDriverInstallationCleanUp
   waitFor: ['NoGpuDriverInstallationTest']

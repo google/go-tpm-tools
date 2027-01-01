@@ -4,6 +4,8 @@ source util/read_serial.sh
 
 # If not provided, look up the zone by VM name.
 ZONE=${2:-}
+EXPECTED_DRIVER_VERSION=${3:-}
+EXPECTED_GPU_TYPE=${4:-}
 if [ -z "$ZONE" ]; then
   ZONE=$(gcloud compute instances list --filter="name=$1" --format='value(zone.basename())')
 fi
@@ -30,6 +32,23 @@ else
     echo "FAILED: GPU attestation not collected"
     echo 'TEST FAILED.' > /workspace/status.txt
     print_serial=true
+fi
+
+if [ -n "$EXPECTED_DRIVER_VERSION" ] || [ -n "$EXPECTED_GPU_TYPE" ]; then
+    if [ -z "$EXPECTED_DRIVER_VERSION" ] || [ -z "$EXPECTED_GPU_TYPE" ]; then
+        echo "FAILED: Both expected driver version and GPU type must be provided (got version='$EXPECTED_DRIVER_VERSION', gpu='$EXPECTED_GPU_TYPE')"
+        echo 'TEST FAILED.' > /workspace/status.txt
+    else
+        EXPECTED_DRIVER_LOG="Installing GPU driver ${EXPECTED_DRIVER_VERSION} for ${EXPECTED_GPU_TYPE}"
+        if grep -Fq -- "$EXPECTED_DRIVER_LOG" <<< "$SERIAL_OUTPUT"
+        then
+            echo "- GPU driver installation verified (${EXPECTED_DRIVER_VERSION} for ${EXPECTED_GPU_TYPE})"
+        else
+            echo "FAILED: Expected log not found: ${EXPECTED_DRIVER_LOG}"
+            echo 'TEST FAILED.' > /workspace/status.txt
+            print_serial=true
+        fi
+    fi
 fi
 
 if $print_serial; then
