@@ -1859,59 +1859,145 @@ func TestGetImageConfig_NilContentStoreReturnsError(t *testing.T) {
 	}
 }
 
-type fakeSignaler struct {
-	sig chan syscall.Signal
-}
-
-func (f *fakeSignaler) Kill(_ context.Context, sig syscall.Signal, _ ...containerd.KillOpts) error {
-	f.sig <- sig
-	return nil
-}
-
-func TestEnableGracefulShutdown_SendsSigtermOnShutdown(t *testing.T) {
+func TestRun_WaitsForExitAfterKillError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
+		exited := make(chan containerd.ExitStatus, 1)
+		var signals []syscall.Signal
+		task := &fakeTask{
+			waitFunc: func(context.Context) (<-chan containerd.ExitStatus, error) { return exited, nil },
+			killFunc: func(_ context.Context, sig syscall.Signal) error {
+				signals = append(signals, sig)
+				return errors.New("kill failed")
+			},
 		}
-		runner := &ContainerRunner{logger: logging.SimpleLogger()}
 		shutdown := make(chan struct{})
+		runner := &ContainerRunner{
+			container: &fakeContainer{newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+				return task, nil
+			}},
+			attestAgent: &fakeAttestationAgent{},
+			launchSpec:  spec.LaunchSpec{DisableGcaRefresh: true, LogRedirect: spec.Nowhere},
+			logger:      logging.NullLogger(),
+			shutdown:    shutdown,
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- runner.Run(t.Context()) }()
+		synctest.Wait()
 		close(shutdown)
 
-		runner.enableGracefulShutdown(t.Context(), shutdown, signaler)
 		synctest.Wait()
-
+		if diff := cmp.Diff([]syscall.Signal{syscall.SIGTERM}, signals); diff != "" {
+			t.Fatalf("signals sent to task mismatch (-want +got):\n%s", diff)
+		}
 		select {
-		case sig := <-signaler.sig:
-			if sig != syscall.SIGTERM {
-				t.Errorf("signaler.Kill() received signal = %v, want %v", sig, syscall.SIGTERM)
-			}
+		case err := <-done:
+			t.Fatalf("runner.Run() returned early with %v, want blocked until task exits", err)
 		default:
-			t.Error("signaler.Kill() was not called, want SIGTERM")
+		}
+
+		exited <- *containerd.NewExitStatus(143, time.Now(), nil)
+		err := <-done
+		var workloadErr *WorkloadError
+		if !errors.As(err, &workloadErr) || workloadErr.ReturnCode != 143 {
+			t.Errorf("runner.Run() error = %v, want WorkloadError{ReturnCode: 143}", err)
 		}
 	})
 }
 
-func TestEnableGracefulShutdown_NoSigtermAfterContextCancel(t *testing.T) {
+func TestRun_NoSignalOnTaskExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		signaler := &fakeSignaler{
-			sig: make(chan syscall.Signal, 1),
+		signals := make(chan syscall.Signal, 1)
+		task := &fakeTask{
+			killFunc: func(_ context.Context, sig syscall.Signal) error {
+				signals <- sig
+				return nil
+			},
 		}
-		runner := &ContainerRunner{logger: logging.SimpleLogger()}
-		ctx, cancel := context.WithCancel(t.Context())
 		shutdown := make(chan struct{})
-		runner.enableGracefulShutdown(ctx, shutdown, signaler)
+		runner := &ContainerRunner{
+			container: &fakeContainer{newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+				return task, nil
+			}},
+			attestAgent: &fakeAttestationAgent{},
+			launchSpec:  spec.LaunchSpec{DisableGcaRefresh: true, LogRedirect: spec.Nowhere},
+			logger:      logging.NullLogger(),
+			shutdown:    shutdown,
+		}
 
-		cancel()
-		synctest.Wait()
+		if err := runner.Run(t.Context()); err != nil {
+			t.Fatalf("runner.Run() unexpected error = %v", err)
+		}
 		close(shutdown)
 		synctest.Wait()
 
 		select {
-		case sig := <-signaler.sig:
-			t.Errorf("signaler.Kill() received signal = %v, want no signal", sig)
+		case sig := <-signals:
+			t.Errorf("task.Kill() received signal = %v, want no signal", sig)
 		default:
 		}
 	})
+}
+
+func TestRun_SkipsSetupWhenShutdownBeforeRun(t *testing.T) {
+	var measureEventCalled bool
+	shutdown := make(chan struct{})
+	close(shutdown)
+	runner := &ContainerRunner{
+		container: &fakeContainer{},
+		attestAgent: &fakeAttestationAgent{
+			measureEventFunc: func(gecel.Content) error {
+				measureEventCalled = true
+				return nil
+			},
+		},
+		launchSpec: spec.LaunchSpec{DisableGcaRefresh: true, LogRedirect: spec.Nowhere},
+		logger:     logging.NullLogger(),
+		shutdown:   shutdown,
+	}
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("runner.Run() unexpected error = %v", err)
+	}
+	if measureEventCalled {
+		t.Error("attestAgent.MeasureEvent() was called, want not called")
+	}
+}
+
+func TestRun_SkipsTaskStartWhenShutdownDuringSetup(t *testing.T) {
+	var signals []syscall.Signal
+	task := &fakeTask{
+		killFunc: func(_ context.Context, sig syscall.Signal) error {
+			signals = append(signals, sig)
+			return nil
+		},
+	}
+	shutdown := make(chan struct{})
+	runner := &ContainerRunner{
+		container: &fakeContainer{
+			newTaskFunc: func(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+				close(shutdown)
+				return task, nil
+			},
+		},
+		attestAgent: &fakeAttestationAgent{},
+		launchSpec:  spec.LaunchSpec{DisableGcaRefresh: true, LogRedirect: spec.Nowhere},
+		logger:      logging.NullLogger(),
+		shutdown:    shutdown,
+	}
+
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("runner.Run() unexpected error = %v", err)
+	}
+	if task.startCalled {
+		t.Error("task.Start() was called, want not called")
+	}
+	if !task.deleteCalled {
+		t.Error("task.Delete() was not called")
+	}
+	if len(signals) != 0 {
+		t.Errorf("signals sent to the task = %v, want none", signals)
+	}
 }
 
 func TestBuildPortRules(t *testing.T) {

@@ -603,6 +603,7 @@ func defaultRetryPolicy() *backoff.ExponentialBackOff {
 
 // Run the container
 // Container output will always be redirected to logger writer for now
+// Run returns nil without starting the container if a VM shutdown arrives before the task starts.
 func (r *ContainerRunner) Run(ctx context.Context) error {
 	if r.launchSpec.LogRedirect.UsesSerial() && r.serialConsole == nil {
 		return fmt.Errorf("serial log redirection (%q) is unavailable because the serial console is disabled", r.launchSpec.LogRedirect)
@@ -613,6 +614,13 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	select {
+	case <-r.shutdown:
+		r.logger.Info("VM shutdown arrived before workload setup, skipping workload")
+		return nil
+	default:
+	}
 
 	if err := r.measureCELEvents(ctx); err != nil {
 		return fmt.Errorf("failed to measure CEL events: %v", err)
@@ -660,8 +668,6 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	}
 	defer r.deleteTask(ctx, task)
 
-	r.enableGracefulShutdown(ctx, r.shutdown, task)
-
 	// Opening ports.
 	// Workload-requested ports are in the image config, and the container IP address can be obtained after the CNI setup.
 	image, err := r.container.Image(ctx)
@@ -683,6 +689,13 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to open and forward ports: %w", err)
 	}
 
+	select {
+	case <-r.shutdown:
+		r.logger.Info("VM shutdown arrived before workload started, skipping workload")
+		return nil
+	default:
+	}
+
 	setupDuration := time.Since(start)
 	r.logger.Info("Workload setup completed",
 		"setup_sec", setupDuration.Seconds(),
@@ -700,7 +713,7 @@ func (r *ContainerRunner) Run(ctx context.Context) error {
 	if err := task.Start(ctx); err != nil {
 		return &RetryableError{err}
 	}
-	status := <-exitStatusC
+	status := r.waitForExit(ctx, task, exitStatusC)
 	workloadDuration := time.Since(start)
 
 	code, _, err := status.Result()
@@ -734,21 +747,18 @@ func (r *ContainerRunner) deleteTask(ctx context.Context, task containerd.Task) 
 	}
 }
 
-type taskSignaler interface {
-	Kill(ctx context.Context, sig syscall.Signal, opts ...containerd.KillOpts) error
-}
-
-// enableGracefulShutdown sends SIGTERM to the task when shutdown is closed.
-func (r *ContainerRunner) enableGracefulShutdown(ctx context.Context, shutdown <-chan struct{}, task taskSignaler) {
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-shutdown:
-			if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
-				r.logger.Error(err.Error())
-			}
-		}
-	}()
+// waitForExit returns the exit status of the task. If r.shutdown is closed first,
+// it sends SIGTERM to the task and keeps waiting.
+func (r *ContainerRunner) waitForExit(ctx context.Context, task containerd.Task, exited <-chan containerd.ExitStatus) containerd.ExitStatus {
+	select {
+	case status := <-exited:
+		return status
+	case <-r.shutdown:
+	}
+	if err := task.Kill(ctx, syscall.SIGTERM); err != nil {
+		r.logger.Error(err.Error())
+	}
+	return <-exited
 }
 
 // portProtocol parses an exposed-port key from the image config, e.g. "80/tcp".
