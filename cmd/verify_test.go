@@ -60,7 +60,7 @@ func TestVerifyNonceFail(t *testing.T) {
 }
 
 func TestVerifyWithGCEAK(t *testing.T) {
-	rwc := test.GetTPM(t)
+	rwc := test.GetSimulatorWithLog(t, test.Rhel8EventLog)
 	defer client.CheckedClose(t, rwc)
 
 	file1 := makeOutputFile(t, "attest")
