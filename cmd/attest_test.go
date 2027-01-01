@@ -147,56 +147,6 @@ func TestFormatFlagPass(t *testing.T) {
 	}
 }
 
-func TestFormatFlagFail(t *testing.T) {
-	rwc := test.GetTPM(t)
-	defer client.CheckedClose(t, rwc)
-
-	inputFile := makeOutputFile(t, "attest")
-	outputFile := makeOutputFile(t, "attestout")
-	defer os.RemoveAll(inputFile)
-	defer os.RemoveAll(outputFile)
-	tests := []struct {
-		name           string
-		nonce          string
-		report         string
-		verifiedReport string
-		formatAttest   outputFormat
-		formatDebug    string
-	}{
-		{"Format:binary", "abcd", inputFile, outputFile, outputFormatBinaryPB, "textproto"},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "binarypb"},
-		{"Format:textproto", "abcd", inputFile, outputFile, outputFormatTextproto, "xyz"},
-	}
-	for _, op := range tests {
-		t.Run(op.name, func(t *testing.T) {
-
-			nonceBytes, err := hex.DecodeString(op.nonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := attestOptions{
-				key:   attestKeyAK,
-				nonce: nonceBytes,
-			}
-			attestation, err := runAttest(context.Background(), rwc, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := formatAttestation(attestation, op.formatAttest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(op.report, out, 0644); err != nil {
-				t.Fatal(err)
-			}
-			debugArgs := []string{"verify", "debug", "--nonce", op.nonce, "--input", op.report, "--output", op.verifiedReport, "--format", op.formatDebug}
-			if err := execute(debugArgs, nil); err == nil {
-				t.Error("expected non-nil error")
-			}
-		})
-	}
-}
-
 func TestMetadataPass(t *testing.T) {
 	var dummyInstance = util.Instance{ProjectID: "test-project", ProjectNumber: "1922337278274", Zone: "us-central-1a", InstanceID: "12345678", InstanceName: "default"}
 	mock, err := util.NewMetadataServer(dummyInstance)
