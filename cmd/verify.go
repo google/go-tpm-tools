@@ -202,7 +202,7 @@ func verifyGceTechnology(attestation *pb.Attestation, teeNonce []byte) error {
 	case *pb.Attestation_SevSnpAttestation:
 		snpOpts := &verifySnpOpts{
 			Validation:   sevSnpDefaultValidateOpts(teeNonce),
-			Verification: &sv.Options{},
+			Verification: &sv.Options{DisableCertFetching: true},
 		}
 		tee, ok := attestation.TeeAttestation.(*pb.Attestation_SevSnpAttestation)
 		if !ok {

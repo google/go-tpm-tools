@@ -135,7 +135,7 @@ It supports two manifest verification modes depending on the manifest version:
 			}
 			err = verifySEVSNPSVSMAttestation(verifySEVSNPSVSMOpts{
 				TEENonce:      debug.teeNonce,
-				SevVerifyOpts: &verify.Options{},
+				SevVerifyOpts: &verify.Options{DisableCertFetching: true},
 				SevValidateOpts: &validate.Options{
 					GuestPolicy: sabi.SnpPolicy{
 						SMT:   true,
