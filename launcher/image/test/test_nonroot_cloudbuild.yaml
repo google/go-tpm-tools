@@ -77,4 +77,4 @@ options:
   env:
   - 'VM_SERVICE_ACCOUNT=${_VM_SERVICE_ACCOUNT}'
   pool:
-    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-build-vpc'
+    name: 'projects/${PROJECT_ID}/locations/us-west1/workerPools/cs-image-test-vpc'
